@@ -19,47 +19,50 @@ new palettes and slower winter growth. Rain waters every plot for free, the
 well refills your watering can, and each crop pays double in its favourite
 season.
 
-Crops: Wheat (fast), Carrot (hardy), Tomato (sun-loving), Berry (sweet),
-Pumpkin (slow, big payout).
-
 ## What v2 adds
 
-- **📜 Quests** — three live objectives on the board below the field
-  (harvest 6 crops, earn 150 coins, shoo a crow, buy an upgrade…), each
-  with a progress bar and a coin reward, auto-replaced on completion.
-- **🐦 Crow events** — about once a minute a crow lands on a crop and
-  you have 12 seconds to click it away (+2 coins) or it eats the crop.
-- **✨ Golden crops** — about 1 in 20 seeds grows golden, sparkling at
-  every stage, and pays 5× at harvest.
-- **⬆ Shop upgrades** — five lasting boosts: **Sprinkler** (waters every
-  tilled plot each morning, with posts spraying in the field),
-  **Golden Hoe** (hoe tills AND waters in one swing), **Big Watering Can**
-  (12 → 20), **Fertilizer ×5** (next 5 seeds grow twice as fast),
-  **Big Basket** (+25% on every harvest forever).
-- **Polish** — harvest coin-burst particles, crops that visibly swell as
-  they age within a stage, stars and a moon as night falls, and a rich
-  day-end summary (harvest, earnings, quests, golden crops, crows shooed,
-  a season tip, and your best day so far).
+- **Quests** — three live objectives with progress bars and coin rewards,
+  replaced automatically when completed (11 templates).
+- **Crow event** — a crow lands on a crop about once a minute; click it
+  away within 12 seconds for +2 coins or it eats the crop.
+- **Golden crops** — 1 in 20 plantings is golden: sparkles, and pays 5×
+  on harvest (stacks with the season bonus).
+- **Shop upgrades** — Sprinkler (waters dry plots by itself, with visible
+  spraying posts), Golden Hoe (tills 3 plots in a row), Big Watering Can
+  (12 → 20 water), Fertilizer ×5 (grow a crop one stage instantly), and
+  Big Basket (+25% on every harvest).
+- **Polish** — harvest coin-burst particles, crops swelling as they grow,
+  stars and a moon at night, and a rich day-end summary (harvested,
+  earned, quests, golden crops, crows shooed).
 
 ## Controls
 
-- **Mouse:** click a plot to work it with the current tool; click the crow
-  to shoo it; click the Well to refill your can.
-- **1** Hoe · **2** Water · **3** Harvest · **4–8** Seeds · **B** Shop ·
-  **N** Sleep (next day) · **P** Pause · **M** Sound on/off
-- **WASD / arrows** move the farmer, **Space** works the plot underfoot.
+Mouse or keyboard: `1–9` select tools, `B` shop, `N` sleep (end the day),
+`P` pause, `M` sound, `WASD`/arrows move the farmer, `Space` uses the
+tool on the farmer's plot. Click a plot to use the current tool on it;
+click the crow to shoo it away.
+
+## Run it
+
+Open `game/index.html` in a desktop browser, or serve the folder:
+
+```sh
+python3 -m http.server --directory game 8080
+```
+
+Build the dossier the judge reads:
+
+```sh
+mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+```
 
 ## Files
 
-- `game/` — the playable game (`index.html`, `style.css`, `src/`)
-- `screenshots/` — 4 real renders (900×1280, each under 256 KiB)
-- `main.ts` — the hand-in program (copies game + screenshots, writes the
-  dossier): `mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts`
-- `playtest.py` — serves the game, plays it for real (mouse + keyboard),
-  checks features, takes the screenshots: `python3 playtest.py`
-- `vendor/makefun-game.ts` — the kit library, unchanged
-
-## Verification
-
-`python3 playtest.py` — FEATURES PASS + PLAYTEST PASS, 0 console errors,
-0 off-local requests. Dossier builds and fits its cap (see `main.ts` run).
+- `game/index.html`, `game/style.css` — page and layout
+- `game/src/config.js` — crops, seasons, quests, upgrades
+- `game/src/main.js` — state, rules, input, sound, day cycle
+- `game/src/render.js` — all canvas drawing
+- `main.ts` — dossier builder (`out/dossier.json`)
+- `playtest.py` — automated feature + playtest checks (drives
+  `cdp-driver.mjs` against a headless Chromium)
+- `shots.json` — the four screenshot scenes

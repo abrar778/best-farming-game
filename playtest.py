@@ -1,263 +1,257 @@
 #!/usr/bin/env python3
-"""Golden Acres v4 — automated feature + playtest checks.
-
-Drives cdp-driver.mjs (headless Chromium over CDP) with a scripted plan:
-phase 1 checks the core mechanics with real mouse/keyboard input and reads
-the dealt quests (seed=7, deterministic); phase 2 completes one of those
-quests for real, shoos a crow with a real click, buys an upgrade in the
-shop, ends the day, and captures the four screenshots.
-
-Prints FEATURES PASS / PLAYTEST PASS and exits 0 only when every check
-passes, with 0 console errors and 0 off-local requests.
+"""Golden Acres 3D — playtest (fresh, written for v5).
+Serves game/ over HTTP, drives headless Chromium via cdp-driver.mjs and
+checks every mechanic with real mouse/keyboard input where it matters.
+Prints FEATURES PASS / PLAYTEST PASS, exits non-zero on any failure.
 """
-
 import json
+import os
 import subprocess
 import sys
-from pathlib import Path
+import time
 
-HERE = Path(__file__).resolve().parent
-DRIVER = HERE / "cdp-driver.mjs"
-SHOTS = HERE / "screenshots"
-TMP = Path("/tmp/v4-playtest")
-TMP.mkdir(parents=True, exist_ok=True)
+ROOT = os.path.dirname(os.path.abspath(__file__))
+GAME_DIR = os.path.join(ROOT, 'game')
+SHOT_DIR = os.path.join(ROOT, 'screenshots')
+PORT_HTTP = 8765
+PORT_CDP = 9333
+CHROME = os.path.expanduser('~/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome')
 
-SEED_URL = "/game/index.html?seed=7"
-
-
-def run_plan(plan, tag):
-    plan_file = TMP / f"plan-{tag}.json"
-    plan_file.write_text(json.dumps(plan))
-    proc = subprocess.run(
-        ["node", str(DRIVER), "--root", str(HERE), "--plan", str(plan_file),
-         "--out", str(SHOTS)],
-        capture_output=True, text=True, timeout=300,
-    )
-    results = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            print("driver:", line)
-            continue
-        results.append(json.loads(line))
-    if proc.returncode != 0:
-        print(f"driver exited {proc.returncode} (tag {tag})")
-        if proc.stderr:
-            print(proc.stderr[-2000:])
-    return results, proc.returncode
+failures = []
 
 
-def failed(results):
-    return [r for r in results if not r.get("ok")]
+def check(name, cond, detail=''):
+    print(('  ok  ' if cond else ' FAIL ') + name + ((' — ' + str(detail)) if detail and not cond else ''))
+    if not cond:
+        failures.append(name + ' ' + str(detail))
 
 
-def ev(expr):
-    return {"op": "eval", "expr": expr}
+class Driver:
+    def __init__(self):
+        self.p = subprocess.Popen(
+            ['node', os.path.join(ROOT, 'cdp-driver.mjs'), '--port', str(PORT_CDP),
+             '--width', '900', '--height', '1280'],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+    def cmd(self, obj, timeout=30):
+        self.p.stdin.write(json.dumps(obj) + '\n')
+        self.p.stdin.flush()
+        line = self.p.stdout.readline()
+        if not line:
+            raise RuntimeError('driver died on ' + json.dumps(obj))
+        return json.loads(line)
+
+    def ev(self, expr):
+        r = self.cmd({'cmd': 'eval', 'expr': expr})
+        if not r.get('ok'):
+            raise RuntimeError('eval failed: ' + r.get('error', '?') + ' :: ' + expr[:120])
+        return r.get('value')
+
+    def click(self, x, y):
+        r = self.cmd({'cmd': 'click', 'x': x, 'y': y})
+        assert r.get('ok'), r
+
+    def key(self, k):
+        r = self.cmd({'cmd': 'key', 'key': k})
+        assert r.get('ok'), r
+
+    def shot(self, path):
+        r = self.cmd({'cmd': 'shot', 'file': path})
+        assert r.get('ok'), r
+        return r.get('bytes')
+
+    def wait(self, ms):
+        self.cmd({'cmd': 'wait', 'ms': ms})
+
+    def errors(self):
+        return self.cmd({'cmd': 'errors'})
+
+    def quit(self):
+        try:
+            self.cmd({'cmd': 'quit'})
+        except Exception:
+            pass
+        self.p.terminate()
 
 
-def assert_eq(expr, expect, name=""):
-    return {"op": "assert", "expr": expr, "expect": expect, "name": name}
+def wait_for(d, expr, timeout=20):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            if d.ev(expr):
+                return True
+        except Exception:
+            pass
+        time.sleep(0.4)
+    return False
 
 
-def click_plot(col, row):
-    return {"op": "clickEval", "expr": f"window.GA.debug.plotCenter({col},{row})"}
+def wait_cond(d, expr, timeout=25):
+    """Poll until an eval expression is truthy (farmer walks are slow under SwiftShader)."""
+    return wait_for(d, expr, timeout)
 
 
-def tool(key):
-    return {"op": "key", "key": key}
+def main():
+    os.makedirs(SHOT_DIR, exist_ok=True)
+    server = subprocess.Popen(
+        [sys.executable, '-m', 'http.server', str(PORT_HTTP), '--bind', '127.0.0.1'],
+        cwd=GAME_DIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    chrome = subprocess.Popen(
+        [CHROME, '--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
+         '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+         '--remote-debugging-port=%d' % PORT_CDP, '--window-size=900,1280', 'about:blank'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    d = Driver()
+    try:
+        d.cmd({'cmd': 'navigate', 'url': 'http://127.0.0.1:%d/index.html?seed=7' % PORT_HTTP})
+        ok = wait_for(d, "window.GAME && window.THREE && window.GAME.version === '3d-v5'")
+        check('game boots (THREE + GAME present)', ok)
+        if not ok:
+            raise SystemExit(1)
+        d.wait(1500)
+        check('WebGL canvas renders (non-blank)', d.ev('window.GA_RENDER.canvasNonBlank()'))
+        check('title screen shown', d.ev("!document.getElementById('titleScreen').classList.contains('hidden')"))
+
+        # ---- windmill + fish animate -------------------------------------
+        w1 = d.ev('window.GA_RENDER.debugState().windmill')
+        f1 = d.ev('JSON.stringify(window.GA_RENDER.debugState().fish)')
+        d.wait(1300)
+        w2 = d.ev('window.GA_RENDER.debugState().windmill')
+        f2 = d.ev('JSON.stringify(window.GA_RENDER.debugState().fish)')
+        check('windmill blades rotate', w2 != w1, (w1, w2))
+        check('fish swim (positions change)', f2 != f1, (f1, f2))
+        check('pond + saung exist in 3D', d.ev('window.GA_RENDER.debugState().pond && window.GA_RENDER.debugState().saung'))
+
+        # ---- start + real-click tool chain --------------------------------
+        d.ev('window.GAME.start()')
+        d.wait(600)
+        check('game started, quests dealt', d.ev('window.GAME.getState().started && window.GAME.getState().quests.length === 3'))
+
+        def plot_pos(r, c):
+            return d.ev('window.GA_RENDER.plotScreenPos(%d, %d)' % (r, c))
+
+        # hoe plot (0,0) with a REAL mouse click (farmer walks over)
+        d.key('1')
+        p = plot_pos(0, 0)
+        d.click(p['x'], p['y'])
+        check('hoe tills via real click', wait_cond(d, 'window.GAME.plots[0][0].tilled'))
+        # plant wheat via real click
+        d.key('4')
+        p = plot_pos(0, 0)
+        d.click(p['x'], p['y'])
+        check('plant wheat via real click', wait_cond(d, "window.GAME.plots[0][0].crop === 'wheat'"), d.ev('window.GAME.getState().seeds'))
+        check('seed count drops', d.ev('window.GAME.state.seeds.wheat') == 5)
+        # water via real click
+        d.key('2')
+        p = plot_pos(0, 0)
+        d.click(p['x'], p['y'])
+        check('water wets plot via real click', wait_cond(d, 'window.GAME.plots[0][0].watered'))
+        check('can drains by 1', d.ev('window.GAME.state.water') == 11)
+        # harvest ripe wheat via real click (spring wheat 12x2 + windmill 2 = 26)
+        d.ev("window.GAME.plots[0][0].growth = 1; window.GAME.plots[0][0].stage = 3; window.GA_RENDER.updatePlot(0, 0, window.GAME.plots[0][0])")
+        coins0 = d.ev('window.GAME.state.coins')
+        d.key('3')
+        p = plot_pos(0, 0)
+        d.click(p['x'], p['y'])
+        check('harvest clears plot via real click', wait_cond(d, "window.GAME.plots[0][0].crop === null"))
+        coins1 = d.ev('window.GAME.state.coins')
+        check('harvest pays spring wheat 24 + windmill 2 = 26', coins1 - coins0 == 26, (coins0, coins1))
+        # golden harvest 5x: 12x2x5 + 2 = 122
+        d.ev("window.GAME.applyTool(0, 1, 'hoe'); window.GAME.applyTool(0, 1, 'wheat'); window.GAME.plots[0][1].golden = true; window.GAME.plots[0][1].growth = 1; window.GAME.plots[0][1].stage = 3; window.GA_RENDER.updatePlot(0, 1, window.GAME.plots[0][1])")
+        coins0 = d.ev('window.GAME.state.coins')
+        d.ev("window.GAME.applyTool(0, 1, 'harvest')")
+        coins1 = d.ev('window.GAME.state.coins')
+        check('golden harvest pays 5x (122)', coins1 - coins0 == 122, (coins0, coins1))
+        check('golden counted in stats', d.ev('window.GAME.state.stats.golden') == 1)
+
+        # ---- a quest completes for real -----------------------------------
+        st = d.ev('window.GAME.getState()')
+        live = [q['text'] for q in st['quests']]
+        print('  live quests:', live)
+        # drive harvests until some quest completes (harvest/plant/water/till/earn)
+        q0 = d.ev('window.GAME.state.stats.quests')
+        for i, (r, c) in enumerate([(0, 2), (0, 3), (0, 4), (0, 5), (1, 0), (1, 1), (1, 2), (1, 3)]):
+            d.ev("window.GAME.applyTool(%d, %d, 'hoe'); window.GAME.applyTool(%d, %d, 'wheat'); window.GAME.plots[%d][%d].growth = 1; window.GAME.applyTool(%d, %d, 'harvest')" % (r, c, r, c, r, c, r, c))
+            if d.ev('window.GAME.state.stats.quests') > q0:
+                break
+        check('a quest completes for real', d.ev('window.GAME.state.stats.quests') > q0,
+              d.ev('window.GAME.getState()'))
+
+        # ---- crow shooed by a REAL mouse click ------------------------------
+        d.ev("window.GAME.applyTool(2, 0, 'hoe'); window.GAME.applyTool(2, 0, 'tomato'); window.GAME.plots[2][0].growth = 0.8; window.GAME.spawnCrow()")
+        d.wait(600)
+        crow = d.ev('window.GA_RENDER.crowScreenPos()')
+        check('crow spawned with screen pos', bool(crow and crow.get('x')), crow)
+        crows0 = d.ev('window.GAME.state.stats.crows')
+        if crow:
+            d.click(crow['x'], crow['y'])
+        check('crow shooed by real mouse click', wait_cond(d, 'window.GAME.state.stats.crows == %d' % (crows0 + 1), 10))
+
+        # ---- fishing by a REAL mouse click -----------------------------------
+        pond = d.ev('window.GA_RENDER.pondScreenPos()')
+        fish0 = d.ev('window.GAME.state.stats.fish')
+        coins0 = d.ev('window.GAME.state.coins')
+        d.click(pond['x'], pond['y'])
+        d.wait(2500)
+        check('fishing catches a fish (+8 coins)', d.ev('window.GAME.state.stats.fish') == fish0 + 1 and d.ev('window.GAME.state.coins') == coins0 + 8,
+              d.ev('window.GAME.getState()'))
+
+        # ---- saung rest by a REAL mouse click --------------------------------
+        d.ev('window.GAME.state.water = 3')
+        saung = d.ev('window.GA_RENDER.saungScreenPos()')
+        d.click(saung['x'], saung['y'])
+        check('saung rest refills can', wait_cond(d, 'window.GAME.state.water == window.GAME.state.canCap', 30),
+              d.ev('window.GAME.getState()'))
+
+        # ---- upgrade purchase --------------------------------------------------
+        ok = d.ev("window.GAME.buyUpgrade('bigCan')")
+        check('Big Watering Can bought (cap 20)', ok and d.ev('window.GAME.state.canCap') == 20)
+
+        # ---- day end + NEXT DAY -------------------------------------------------
+        d.ev('window.GAME.state.dayTimer = 0.4')
+        d.wait(1500)
+        check('day-end summary shows', d.ev("document.getElementById('summaryModal').classList.contains('show')"))
+        check('summary lists stats', d.ev("document.getElementById('summaryBody').textContent.includes('Crops harvested')"))
+        rect = d.ev("JSON.stringify(document.getElementById('nextDayBtn').getBoundingClientRect())")
+        rect = json.loads(rect)
+        d.click(rect['x'] + rect['width'] / 2, rect['y'] + rect['height'] / 2)
+        d.wait(800)
+        check('NEXT DAY advances to Day 2', d.ev('window.GAME.state.day') == 2)
+
+        # ---- console errors + off-local requests --------------------------------
+        errs = d.errors()
+        console_errs = [m for m in errs.get('console', []) if m.startswith('exception') or m.startswith('error')]
+        check('0 console errors', len(console_errs) == 0, console_errs[:3])
+        res = d.ev("JSON.stringify(performance.getEntriesByType('resource').map(function(e){return e.name}))")
+        names = json.loads(res)
+        off = [n for n in names if not n.startswith('http://127.0.0.1:%d' % PORT_HTTP)]
+        check('0 off-local requests', len(off) == 0, off[:3])
+
+        print('FEATURES ' + ('PASS' if not failures else 'FAIL'))
+
+        # ---- screenshots ---------------------------------------------------------
+        shots = [
+            ('1-farm.jpg', '?shot=farm&seed=7'),
+            ('2-crow.jpg', '?shot=crow&seed=7'),
+            ('3-shop.jpg', '?shot=shop&seed=7'),
+            ('4-summary.jpg', '?shot=summary&seed=7'),
+        ]
+        for name, q in shots:
+            d.cmd({'cmd': 'navigate', 'url': 'http://127.0.0.1:%d/index.html%s' % (PORT_HTTP, q)})
+            wait_for(d, "window.GAME && window.GA_RENDER.canvasNonBlank()", 15)
+            d.wait(3500)
+            path = os.path.join(SHOT_DIR, name)
+            n = d.shot(path)
+            check('screenshot %s < 256 KiB' % name, n < 262144, n)
+            print('  shot %s: %d bytes' % (name, n))
+
+        print('PLAYTEST ' + ('PASS' if not failures else 'FAIL'))
+        return 0 if not failures else 1
+    finally:
+        d.quit()
+        chrome.terminate()
+        server.terminate()
 
 
-def start_game():
-    return [
-        {"op": "goto", "url": SEED_URL},
-        {"op": "wait", "ms": 900},
-        assert_eq("window.GA.state.screen", "title", "title screen"),
-        {"op": "clickEval", "expr": "window.GA.debug.titleCenter()"},
-        assert_eq("window.GA.state.screen", "play", "game starts"),
-    ]
-
-
-def hoe_plot(col, row):
-    return [tool("1"), click_plot(col, row)]
-
-
-def plant_plot(col, row, key):
-    return [tool(key), click_plot(col, row)]
-
-
-def harvest_plot(col, row):
-    return [tool("3"), click_plot(col, row)]
-
-
-# ---- phase 1: core mechanics --------------------------------------------
-
-plan1 = start_game() + [
-    # Hoe tills.
-    *hoe_plot(0, 0),
-    assert_eq("window.GA.state.plots[0].tilled", True, "hoe tills"),
-    # Plant wheat (seed 6 -> 5).
-    *plant_plot(0, 0, "4"),
-    assert_eq("window.GA.state.plots[0].crop", "wheat", "wheat planted"),
-    assert_eq("window.GA.state.seeds.wheat", 5, "seed spent"),
-    # Water (can 12 -> 11).
-    tool("2"), click_plot(0, 0),
-    assert_eq("window.GA.state.plots[0].watered", True, "plot watered"),
-    assert_eq("window.GA.state.water", 11, "water spent"),
-    # Grow to ripe, harvest: wheat in Spring pays 12 x 2 = 24 (120 -> 144).
-    ev("window.GA.debug.growAll()"),
-    assert_eq("window.GA.state.plots[0].stage", 3, "crop ripe"),
-    *harvest_plot(0, 0),
-    assert_eq("window.GA.state.coins", 144, "harvest pays 24 in Spring"),
-    assert_eq("window.GA.state.harvested.wheat", 1, "harvest counted"),
-    # Golden wheat: 12 x 2 (Spring) x 5 = 120 (144 -> 264).
-    ev("window.GA.debug.plantGoldenAt(1,0)"),
-    ev("window.GA.debug.growAll()"),
-    *harvest_plot(1, 0),
-    assert_eq("window.GA.state.coins", 264, "golden harvest pays 120"),
-    assert_eq("window.GA.state.dayStats.golden", 1, "golden counted"),
-    # Read the dealt quests for phase 2.
-    ev("window.GA.state.quests.map(q => ({id:q.id,kind:q.kind,target:q.target}))"),
-    {"op": "errors"},
-]
-
-results1, rc1 = run_plan(plan1, "features")
-bad1 = failed(results1)
-quests = None
-for r in results1:
-    if r.get("op") == "eval" and isinstance(r.get("value"), list):
-        quests = r["value"]
-print("dealt quests (seed=7):", quests)
-
-if bad1 or rc1 != 0:
-    print("FEATURES FAIL")
-    for r in bad1:
-        print("  failed step:", r)
-    sys.exit(1)
-print("FEATURES PASS")
-
-# ---- phase 2: quest, crow, upgrade, day end, screenshots ----------------
-
-PRIORITY = ["till", "plant", "water", "harvest", "harvestCrop", "earn", "crow", "upgrade", "golden"]
-kind_of = {}
-if quests:
-    for q in quests:
-        kind_of[q["kind"]] = q
-chosen = next((k for k in PRIORITY if k in kind_of), None)
-if chosen is None:
-    print("PLAYTEST FAIL: no completable quest dealt")
-    sys.exit(1)
-print("completing quest kind:", chosen, kind_of[chosen])
-
-plan2 = start_game()
-ROW0 = [(c, 0) for c in range(6)]
-ROW1 = [(c, 1) for c in range(4)]
-
-if chosen == "till":
-    for c, r in ROW0[:4] + ROW1[:4]:
-        plan2 += hoe_plot(c, r)
-elif chosen == "plant":
-    for c, r in ROW0[:4] + ROW1[:4]:
-        plan2 += hoe_plot(c, r)
-    for c, r in ROW0[:4]:
-        plan2 += plant_plot(c, r, "4")
-    for c, r in ROW1[:4]:
-        plan2 += plant_plot(c, r, "5")
-elif chosen == "water":
-    for c, r in ROW0 + ROW1:
-        plan2 += hoe_plot(c, r)
-    for c, r in ROW0 + ROW1:
-        plan2 += [tool("2"), click_plot(c, r)]
-elif chosen == "harvest":
-    for c, r in ROW0:
-        plan2 += hoe_plot(c, r)
-        plan2 += plant_plot(c, r, "4")
-    plan2 += [ev("window.GA.debug.growAll()")]
-    for c, r in ROW0:
-        plan2 += harvest_plot(c, r)
-elif chosen == "harvestCrop":
-    crop = kind_of[chosen].get("crop", "wheat")
-    key = {"wheat": "4", "tomato": "6"}.get(crop, "4")
-    n = kind_of[chosen]["target"]
-    for c, r in ROW0[:n]:
-        plan2 += hoe_plot(c, r)
-        plan2 += plant_plot(c, r, key)
-    plan2 += [ev("window.GA.debug.growAll()")]
-    for c, r in ROW0[:n]:
-        plan2 += harvest_plot(c, r)
-elif chosen == "earn":
-    for c, r in ROW0 + [(0, 1)]:
-        plan2 += hoe_plot(c, r)
-    for c, r in ROW0:
-        plan2 += plant_plot(c, r, "4")
-    plan2 += plant_plot(0, 1, "5")  # carrot: 6x24 + 25 = 169 >= 150
-    plan2 += [ev("window.GA.debug.growAll()")]
-    for c, r in ROW0 + [(0, 1)]:
-        plan2 += harvest_plot(c, r)
-elif chosen == "golden":
-    plan2 += [ev("window.GA.debug.plantGoldenAt(0,0)"), ev("window.GA.debug.growAll()")]
-    plan2 += harvest_plot(0, 0)
-elif chosen == "crow":
-    pass  # completed by the crow section below
-elif chosen == "upgrade":
-    pass  # completed by the upgrade section below
-
-if chosen != "crow":
-    plan2 += [assert_eq("window.GA.state.dayStats.quests >= 1", True, "quest completed")]
-
-# Crow: plant a crop, force-spawn the crow, shoo it with a real mouse click.
-# Seed choice depends on what the quest above spent: the harvest/earn quests
-# use up all 6 wheat seeds, so those paths plant a carrot instead.
-crow_seed = "5" if chosen in ("harvest", "earn") else "4"
-plan2 += [
-    *hoe_plot(5, 3),
-    *plant_plot(5, 3, crow_seed),
-    ev("window.GA.debug.spawnCrow()"),
-    assert_eq("window.GA.state.crow !== null", True, "crow appeared"),
-    {"op": "clickEval", "expr": "window.GA.debug.crowCenter()"},
-    assert_eq("window.GA.state.crow", None, "crow shooed by click"),
-    assert_eq("window.GA.state.dayStats.crows", 1, "crow counted"),
-]
-if chosen == "crow":
-    plan2 += [assert_eq("window.GA.state.dayStats.quests >= 1", True, "crow quest completed")]
-
-# Upgrade: buy the Big Watering Can in the shop with a real click.
-plan2 += [
-    ev("window.GA.debug.setCoins(500)"),
-    tool("b"),
-    assert_eq("window.GA.state.shopOpen", True, "shop opens"),
-    {"op": "clickEval", "expr": "window.GA.debug.shopUpgradeCenter('bigCan')"},
-    assert_eq("window.GA.state.upgrades.bigCan", True, "big can bought"),
-    assert_eq("window.GA.state.water", 20, "can holds 20"),
-    tool("Escape"),
-    assert_eq("window.GA.state.shopOpen", False, "shop closes"),
-]
-if chosen == "upgrade":
-    plan2 += [assert_eq("window.GA.state.dayStats.quests >= 1", True, "upgrade quest completed")]
-
-# Day end: summary shows, NEXT DAY advances to Day 2.
-plan2 += [
-    ev("window.GA.debug.endDay()"),
-    assert_eq("window.GA.state.screen", "summary", "summary shows"),
-    ev("window.GA.state.dayStats"),
-    {"op": "clickEval", "expr": "window.GA.debug.summaryCenter()"},
-    assert_eq("window.GA.state.screen", "play", "next day starts"),
-    assert_eq("window.GA.state.day", 2, "day 2"),
-    {"op": "errors"},
-    {"op": "shot", "file": "1-farm.jpg", "query": "?shot=farm&seed=7"},
-    {"op": "shot", "file": "2-crow.jpg", "query": "?shot=crow&seed=7"},
-    {"op": "shot", "file": "3-shop.jpg", "query": "?shot=shop&seed=7"},
-    {"op": "shot", "file": "4-summary.jpg", "query": "?shot=summary&seed=7"},
-]
-
-results2, rc2 = run_plan(plan2, "playtest")
-bad2 = failed(results2)
-if bad2 or rc2 != 0:
-    print("PLAYTEST FAIL")
-    for r in bad2:
-        print("  failed step:", r)
-    sys.exit(1)
-print("PLAYTEST PASS")
-for r in results2:
-    if r.get("op") == "eval" and isinstance(r.get("value"), dict):
-        print("dayStats:", r["value"])
-print("screenshots:", sorted(p.name for p in SHOTS.glob("*.jpg")))
+if __name__ == '__main__':
+    sys.exit(main())

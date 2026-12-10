@@ -1,15 +1,20 @@
-// Golden Acres, the make.fun entry for
+// Golden Acres v2, the make.fun entry for
 // "Make the best farming game" (competition best-farming-game-20261210-0800).
 //
 // A complete farming game: a 6x4 plot field where you till soil, plant
 // five crops, water them through four visible growth stages, harvest for
 // coins, buy seeds in the shop, and watch days and seasons pass. Rain
 // waters the field, the well refills your can, favourite-season crops pay
-// double. Played in a desktop browser from static files, no network, all
-// original art drawn on canvas and all sound synthesized. Motion follows
-// Emil Kowalski's rules: ease-out entrances from scale(0.95) never
-// scale(0), press states, transform/opacity only, and reduced-motion
-// support throughout.
+// double. v2 adds depth on the same clean core: a quest board that pays
+// coins, crow events you shoo away by clicking, rare golden crops worth
+// 5x, and five lasting shop upgrades (Sprinkler, Golden Hoe, Big Can,
+// Fertilizer, Big Basket) — plus harvest particles, continuous growth
+// animation, stars and a moon as night falls, and a rich day-end summary
+// with a season tip. Played in a desktop browser from static files, no
+// network, all original art drawn on canvas and all sound synthesized.
+// Motion follows Emil Kowalski's rules: ease-out entrances from
+// scale(0.95) never scale(0), press states, transform/opacity only, and
+// reduced-motion support throughout.
 //
 // This program is the hand-in. It copies the game and the screenshots from
 // beside this file into the output directory and writes the dossier there,

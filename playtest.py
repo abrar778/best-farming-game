@@ -63,10 +63,20 @@ def features(page):
     assert "GOLDEN" in title_text and "ACRES" in title_text, "title missing"
     assert page.evaluate("window.__goldenAcres.state().screen") == "title"
 
-    # Start the game.
+    # Start the game: 3 quests are picked and shown on the board.
     page.click("#btn-start")
     page.wait_for_timeout(300)
     assert state(page)["screen"] == "playing"
+    # Keep the natural crow away during the scripted checks (the crow
+    # system itself is tested below via spawnCrow).
+    page.evaluate("() => { window.__goldenAcres.game.crowTimer = 9999; }")
+    st = state(page)
+    assert len(st["quests"]) == 3, st["quests"]
+    assert page.text_content("#quest-list"), "quest board empty"
+    print("quests ok:", [q["text"] for q in st["quests"]])
+
+    # Quest completion: a small water-2 quest, done by watering two plots.
+    page.evaluate("() => window.__goldenAcres.setQuests([{id:'t-water', text:'Water 2 plots', target:2, reward:10, kind:'water'}])")
 
     # Till plot (0,0) with the hoe.
     page.evaluate("window.__goldenAcres.act(0, 0, 'hoe')")
@@ -80,14 +90,26 @@ def features(page):
     assert st["seeds"]["wheat"] == 2, st
     print("plant ok:", st["seeds"])
 
-    # Water it: can 12 -> 11.
+    # Water it: can 12 -> 11, quest progress 1/2.
+    coins_before_quest = state(page)["coins"]
     page.evaluate("window.__goldenAcres.act(0, 0, 'water')")
     wait_state(page, "() => window.__goldenAcres.state().canLeft === 11")
     print("water ok: can", state(page)["canLeft"])
 
+    # Second plot: till, plant, water -> quest completes, +10 coins.
+    page.evaluate("window.__goldenAcres.act(1, 0, 'hoe')")
+    wait_state(page, "() => window.__goldenAcres.state().tilled === 2")
+    page.evaluate("window.__goldenAcres.act(1, 0, 'seed:wheat')")
+    wait_state(page, "() => window.__goldenAcres.state().planted === 2")
+    page.evaluate("window.__goldenAcres.act(1, 0, 'water')")
+    wait_state(page, "() => window.__goldenAcres.state().quests[0].done === true")
+    st = state(page)
+    assert st["coins"] == coins_before_quest + 10, st
+    print("quest complete ok: +10 coins,", st["coins"])
+
     # Force the wheat mature (age far past grow time; tick promotes stage).
     page.evaluate("() => { window.__goldenAcres.game.plots[0][0].age = 9999; }")
-    wait_state(page, "() => window.__goldenAcres.state().mature === 1")
+    wait_state(page, "() => window.__goldenAcres.game.plots[0][0].stage === 3")
     print("growth ok: mature", state(page)["mature"])
 
     # Harvest: coins rise, wheat harvested 1.
@@ -98,9 +120,63 @@ def features(page):
     assert st["coins"] > before, st
     print("harvest ok: coins", before, "->", st["coins"])
 
-    # Shop: open, buy 1 wheat seed (4c), seeds rise by 1.
+    # Golden crop: plant wheat, force it golden + mature, harvest pays 5x
+    # (Spring wheat: 12 x2 favourite-season x5 golden = 120).
+    page.evaluate("window.__goldenAcres.act(2, 0, 'hoe')")
+    wait_state(page, "() => window.__goldenAcres.state().tilled === 3")
+    page.evaluate("window.__goldenAcres.act(2, 0, 'seed:wheat')")
+    # planted counts live crops: (0,0) was harvested, so (1,0)+(2,0) = 2.
+    wait_state(page, "() => window.__goldenAcres.state().planted === 2")
+    # Water it first: growth only ticks on watered plots (can 10 -> 9).
+    page.evaluate("window.__goldenAcres.act(2, 0, 'water')")
+    wait_state(page, "() => window.__goldenAcres.state().canLeft === 9")
+    page.evaluate("() => { const p = window.__goldenAcres.game.plots[0][2]; p.age = 9999; p.golden = true; }")
+    wait_state(page, "() => window.__goldenAcres.game.plots[0][2].stage === 3")
+    golden_before = state(page)["goldenToday"]
+    before = state(page)["coins"]
+    page.evaluate("window.__goldenAcres.act(2, 0, 'harvest')")
+    # goldenToday rises by exactly 1 (the first harvest may itself have
+    # rolled golden, so never wait for an absolute value here).
+    wait_state(page, f"() => window.__goldenAcres.state().goldenToday === {golden_before + 1}")
+    st = state(page)
+    assert st["coins"] - before >= 120, st
+    print("golden harvest ok: +", st["coins"] - before, "coins (expect >=120)")
+
+    # Crow event: plant a carrot, force-spawn a crow over it, click it away.
+    page.evaluate("window.__goldenAcres.act(0, 1, 'hoe')")
+    wait_state(page, "() => window.__goldenAcres.state().tilled === 4")
+    page.evaluate("window.__goldenAcres.act(0, 1, 'seed:carrot')")
+    # live crops now: wheat (1,0), wheat (2,0) harvested, carrot (0,1) = 2.
+    wait_state(page, "() => window.__goldenAcres.state().planted === 2")
+    page.evaluate("window.__goldenAcres.spawnCrow(0, 1)")
+    wait_state(page, "() => window.__goldenAcres.state().crow === true")
+    box = page.locator("#game").bounding_box()
+    assert box, "canvas box missing"
+    # Crow sits 30px above the plot centre: (41 + 0*138 + 64, 120 + 1*138 + 64 - 30).
+    page.mouse.click(box["x"] + 105, box["y"] + 292)
+    wait_state(page, "() => window.__goldenAcres.state().crow === false")
+    st = state(page)
+    assert st["crowsToday"] == 1, st
+    print("crow shooed ok: +2 coins, crowsToday", st["crowsToday"])
+
+    # Shop upgrades: Big Can (12 -> 20 water) and Sprinkler, exact prices.
+    page.evaluate("() => window.__goldenAcres.setQuests([{id:'t-day', text:'Reach Day 5', target:5, reward:50, kind:'day'}])")
+    page.evaluate("window.__goldenAcres.setCoins(500)")
     page.evaluate("window.__goldenAcres.setShop(true)")
     page.wait_for_function("() => getComputedStyle(document.querySelector('#shop-panel')).display !== 'none'")
+    n_upg = page.evaluate("document.querySelectorAll('#shop-upgrades .shop-buy').length")
+    assert n_upg == 5, n_upg
+    page.click("#shop-upgrades .shop-buy[data-upgrade='bigCan']")
+    wait_state(page, "() => window.__goldenAcres.state().canMax === 20")
+    st = state(page)
+    assert st["coins"] == 400 and st["canLeft"] == 20, st
+    page.click("#shop-upgrades .shop-buy[data-upgrade='sprinkler']")
+    wait_state(page, "() => window.__goldenAcres.state().upgrades.sprinkler === true")
+    st = state(page)
+    assert st["coins"] == 250, st
+    assert page.evaluate("document.querySelector('#shop-upgrades .shop-buy[data-upgrade=\"sprinkler\"]').disabled") is True
+    print("upgrades ok: Big Can 20 water, Sprinkler owned, coins", st["coins"])
+    # Seed shop still works: buy 1 wheat seed (4c), seeds rise by 1.
     seeds_before = state(page)["seeds"]["wheat"]
     page.click("#shop-seeds .shop-buy")
     page.wait_for_timeout(300)
@@ -120,10 +196,12 @@ def features(page):
     page.wait_for_function("() => getComputedStyle(document.querySelector('#overlay-paused')).display === 'none'")
     print("mute + pause ok")
 
-    # Day advance: jump to end of day, summary shows, continue to Day 2.
+    # Day advance: jump to end of day, rich summary shows, continue to Day 2.
     page.evaluate("window.__goldenAcres.setDayTime(74.5)")
     wait_state(page, "() => window.__goldenAcres.state().screen === 'dayend'", timeout=15000)
+    day_text = page.text_content("#day-stats")
     assert "complete" in page.text_content("#day-title"), page.text_content("#day-title")
+    assert "Quests" in day_text and "Earned" in day_text, day_text
     page.click("#btn-continue")
     page.wait_for_timeout(300)
     st = state(page)

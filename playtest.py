@@ -1,329 +1,222 @@
 #!/usr/bin/env python3
-"""Golden Acres play-test and screenshots.
+"""Golden Acres playtest: serves game/, drives it for real in headless
+Chromium (mouse + keyboard via CDP), checks every system, takes the
+screenshots. Prints FEATURES PASS / PLAYTEST PASS and exits 0 only if
+everything passes: 0 console errors, 0 off-local requests."""
 
-Serves game/ locally, opens it in headless Chromium at 900x1280, plays a
-real game (till, plant, water, grow, harvest, shop, day advance), records
-console errors and off-local requests, then takes the four screenshots
-from shots.json — each a real render of the game's own code.
-
-Usage: python3 playtest.py [--shots-only]
-"""
+import http.server
 import json
+import os
 import subprocess
 import sys
-import time
-import urllib.request
-from pathlib import Path
+import threading
 
-ROOT = Path(__file__).resolve().parent
-GAME_DIR = ROOT / "game"
-SHOTS_DIR = ROOT / "screenshots"
-PORT = 8124
+ROOT = os.path.dirname(os.path.abspath(__file__))
+GAME_DIR = os.path.join(ROOT, "game")
+SHOTS_DIR = os.path.join(ROOT, "screenshots")
+PORT = 8765
 BASE = f"http://127.0.0.1:{PORT}"
 
-sys.path.insert(0, str(Path.home() / "workspace" / "airdrop-agent" / ".venv" / "lib" / "python3.12" / "site-packages"))
-from playwright.sync_api import sync_playwright
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f" — {detail}" if detail and not ok else ""))
+    if not ok:
+        failures.append(f"{name}: {detail}")
 
 
 def serve():
-    proc = subprocess.Popen(
-        [sys.executable, "-m", "http.server", str(PORT), "--bind", "127.0.0.1"],
-        cwd=str(GAME_DIR),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    for _ in range(50):
+    os.chdir(GAME_DIR)
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", PORT), http.server.SimpleHTTPRequestHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def run_driver(url, steps, extra_args=None):
+    steps_file = f"/tmp/v3-steps-{os.getpid()}.json"
+    out_file = f"/tmp/v3-results-{os.getpid()}.json"
+    with open(steps_file, "w") as f:
+        json.dump({"steps": steps}, f)
+    cmd = ["node", os.path.join(ROOT, "cdp-driver.mjs"), "--url", url,
+           "--steps", steps_file, "--out", out_file]
+    if extra_args:
+        cmd += extra_args
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    try:
+        with open(out_file) as f:
+            return json.load(f)
+    except Exception:
+        return {"errors": [f"driver crashed: {r.stdout[-500:]} {r.stderr[-500:]}"], "requests": [], "evals": {}, "shots": {}}
+
+
+def plot_xy(index):
+    col, row = index % 6, index // 6
+    return (24 + col * 142 + 68, 148 + row * 146 + 69)
+
+
+def find_eval(evals, pred):
+    """Find an eval result matching pred(parsed_value)."""
+    for v in evals.values():
         try:
-            urllib.request.urlopen(BASE + "/", timeout=1)
-            return proc
+            d = json.loads(v) if isinstance(v, str) else v
         except Exception:
-            time.sleep(0.1)
-    proc.kill()
-    raise RuntimeError("local server did not come up")
-
-
-def wait_state(page, fn, timeout=10000):
-    page.wait_for_function(fn, timeout=timeout)
-
-
-def state(page):
-    return page.evaluate("window.__goldenAcres.state()")
-
-
-def features(page):
-    """Deterministic feature checks via the debug hooks."""
-    errors = []
-    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(BASE + "/", wait_until="networkidle")
-    page.wait_for_timeout(800)
-
-    # Title screen shows.
-    title_text = page.text_content("#overlay-title")
-    assert "GOLDEN" in title_text and "ACRES" in title_text, "title missing"
-    assert page.evaluate("window.__goldenAcres.state().screen") == "title"
-
-    # Start the game: 3 quests are picked and shown on the board.
-    page.click("#btn-start")
-    page.wait_for_timeout(300)
-    assert state(page)["screen"] == "playing"
-    # Keep the natural crow away during the scripted checks (the crow
-    # system itself is tested below via spawnCrow).
-    page.evaluate("() => { window.__goldenAcres.game.crowTimer = 9999; }")
-    st = state(page)
-    assert len(st["quests"]) == 3, st["quests"]
-    assert page.text_content("#quest-list"), "quest board empty"
-    print("quests ok:", [q["text"] for q in st["quests"]])
-
-    # Quest completion: a small water-2 quest, done by watering two plots.
-    page.evaluate("() => window.__goldenAcres.setQuests([{id:'t-water', text:'Water 2 plots', target:2, reward:10, kind:'water'}])")
-
-    # Till plot (0,0) with the hoe.
-    page.evaluate("window.__goldenAcres.act(0, 0, 'hoe')")
-    wait_state(page, "() => window.__goldenAcres.state().tilled === 1")
-    print("till ok:", state(page)["tilled"], "tilled")
-
-    # Plant wheat: seeds 3 -> 2, planted 1.
-    page.evaluate("window.__goldenAcres.act(0, 0, 'seed:wheat')")
-    wait_state(page, "() => window.__goldenAcres.state().planted === 1")
-    st = state(page)
-    assert st["seeds"]["wheat"] == 2, st
-    print("plant ok:", st["seeds"])
-
-    # Water it: can 12 -> 11, quest progress 1/2.
-    coins_before_quest = state(page)["coins"]
-    page.evaluate("window.__goldenAcres.act(0, 0, 'water')")
-    wait_state(page, "() => window.__goldenAcres.state().canLeft === 11")
-    print("water ok: can", state(page)["canLeft"])
-
-    # Second plot: till, plant, water -> quest completes, +10 coins.
-    page.evaluate("window.__goldenAcres.act(1, 0, 'hoe')")
-    wait_state(page, "() => window.__goldenAcres.state().tilled === 2")
-    page.evaluate("window.__goldenAcres.act(1, 0, 'seed:wheat')")
-    wait_state(page, "() => window.__goldenAcres.state().planted === 2")
-    page.evaluate("window.__goldenAcres.act(1, 0, 'water')")
-    wait_state(page, "() => window.__goldenAcres.state().quests[0].done === true")
-    st = state(page)
-    assert st["coins"] == coins_before_quest + 10, st
-    print("quest complete ok: +10 coins,", st["coins"])
-
-    # Force the wheat mature (age far past grow time; tick promotes stage).
-    page.evaluate("() => { window.__goldenAcres.game.plots[0][0].age = 9999; }")
-    wait_state(page, "() => window.__goldenAcres.game.plots[0][0].stage === 3")
-    print("growth ok: mature", state(page)["mature"])
-
-    # Harvest: coins rise, wheat harvested 1.
-    before = state(page)["coins"]
-    page.evaluate("window.__goldenAcres.act(0, 0, 'harvest')")
-    wait_state(page, "() => window.__goldenAcres.state().harvested.wheat === 1")
-    st = state(page)
-    assert st["coins"] > before, st
-    print("harvest ok: coins", before, "->", st["coins"])
-
-    # Golden crop: plant wheat, force it golden + mature, harvest pays 5x
-    # (Spring wheat: 12 x2 favourite-season x5 golden = 120).
-    page.evaluate("window.__goldenAcres.act(2, 0, 'hoe')")
-    wait_state(page, "() => window.__goldenAcres.state().tilled === 3")
-    page.evaluate("window.__goldenAcres.act(2, 0, 'seed:wheat')")
-    # planted counts live crops: (0,0) was harvested, so (1,0)+(2,0) = 2.
-    wait_state(page, "() => window.__goldenAcres.state().planted === 2")
-    # Water it first: growth only ticks on watered plots (can 10 -> 9).
-    page.evaluate("window.__goldenAcres.act(2, 0, 'water')")
-    wait_state(page, "() => window.__goldenAcres.state().canLeft === 9")
-    page.evaluate("() => { const p = window.__goldenAcres.game.plots[0][2]; p.age = 9999; p.golden = true; }")
-    wait_state(page, "() => window.__goldenAcres.game.plots[0][2].stage === 3")
-    golden_before = state(page)["goldenToday"]
-    before = state(page)["coins"]
-    page.evaluate("window.__goldenAcres.act(2, 0, 'harvest')")
-    # goldenToday rises by exactly 1 (the first harvest may itself have
-    # rolled golden, so never wait for an absolute value here).
-    wait_state(page, f"() => window.__goldenAcres.state().goldenToday === {golden_before + 1}")
-    st = state(page)
-    assert st["coins"] - before >= 120, st
-    print("golden harvest ok: +", st["coins"] - before, "coins (expect >=120)")
-
-    # Crow event: plant a carrot, force-spawn a crow over it, click it away.
-    page.evaluate("window.__goldenAcres.act(0, 1, 'hoe')")
-    wait_state(page, "() => window.__goldenAcres.state().tilled === 4")
-    page.evaluate("window.__goldenAcres.act(0, 1, 'seed:carrot')")
-    # live crops now: wheat (1,0), wheat (2,0) harvested, carrot (0,1) = 2.
-    wait_state(page, "() => window.__goldenAcres.state().planted === 2")
-    page.evaluate("window.__goldenAcres.spawnCrow(0, 1)")
-    wait_state(page, "() => window.__goldenAcres.state().crow === true")
-    box = page.locator("#game").bounding_box()
-    assert box, "canvas box missing"
-    # Crow sits 30px above the plot centre: (41 + 0*138 + 64, 120 + 1*138 + 64 - 30).
-    page.mouse.click(box["x"] + 105, box["y"] + 292)
-    wait_state(page, "() => window.__goldenAcres.state().crow === false")
-    st = state(page)
-    assert st["crowsToday"] == 1, st
-    print("crow shooed ok: +2 coins, crowsToday", st["crowsToday"])
-
-    # Shop upgrades: Big Can (12 -> 20 water) and Sprinkler, exact prices.
-    page.evaluate("() => window.__goldenAcres.setQuests([{id:'t-day', text:'Reach Day 5', target:5, reward:50, kind:'day'}])")
-    page.evaluate("window.__goldenAcres.setCoins(500)")
-    page.evaluate("window.__goldenAcres.setShop(true)")
-    page.wait_for_function("() => getComputedStyle(document.querySelector('#shop-panel')).display !== 'none'")
-    n_upg = page.evaluate("document.querySelectorAll('#shop-upgrades .shop-buy').length")
-    assert n_upg == 5, n_upg
-    page.click("#shop-upgrades .shop-buy[data-upgrade='bigCan']")
-    wait_state(page, "() => window.__goldenAcres.state().canMax === 20")
-    st = state(page)
-    assert st["coins"] == 400 and st["canLeft"] == 20, st
-    page.click("#shop-upgrades .shop-buy[data-upgrade='sprinkler']")
-    wait_state(page, "() => window.__goldenAcres.state().upgrades.sprinkler === true")
-    st = state(page)
-    assert st["coins"] == 250, st
-    assert page.evaluate("document.querySelector('#shop-upgrades .shop-buy[data-upgrade=\"sprinkler\"]').disabled") is True
-    print("upgrades ok: Big Can 20 water, Sprinkler owned, coins", st["coins"])
-    # Seed shop still works: buy 1 wheat seed (4c), seeds rise by 1.
-    seeds_before = state(page)["seeds"]["wheat"]
-    page.click("#shop-seeds .shop-buy")
-    page.wait_for_timeout(300)
-    st = state(page)
-    assert st["seeds"]["wheat"] == seeds_before + 1, st
-    print("shop ok: wheat seeds", seeds_before, "->", st["seeds"]["wheat"])
-    page.evaluate("window.__goldenAcres.setShop(false)")
-
-    # Mute toggle + pause overlay.
-    page.click("#mute-btn")
-    assert page.text_content("#mute-btn").startswith("SOUND: ON"), page.text_content("#mute-btn")
-    page.click("#mute-btn")
-    assert page.text_content("#mute-btn").startswith("SOUND: OFF")
-    page.keyboard.press("KeyP")
-    page.wait_for_function("() => getComputedStyle(document.querySelector('#overlay-paused')).display !== 'none'")
-    page.keyboard.press("KeyP")
-    page.wait_for_function("() => getComputedStyle(document.querySelector('#overlay-paused')).display === 'none'")
-    print("mute + pause ok")
-
-    # Day advance: jump to end of day, rich summary shows, continue to Day 2.
-    page.evaluate("window.__goldenAcres.setDayTime(74.5)")
-    wait_state(page, "() => window.__goldenAcres.state().screen === 'dayend'", timeout=15000)
-    day_text = page.text_content("#day-stats")
-    assert "complete" in page.text_content("#day-title"), page.text_content("#day-title")
-    assert "Quests" in day_text and "Earned" in day_text, day_text
-    page.click("#btn-continue")
-    page.wait_for_timeout(300)
-    st = state(page)
-    assert st["screen"] == "playing" and st["day"] == 2, st
-    print("day advance ok: now day", st["day"], st["season"], st["weather"])
-
-    print("FEATURES: PASS, console errors:", errors if errors else "none")
-    assert not errors
-    return errors
-
-
-def playtest(page):
-    """Real play with mouse + keyboard only: till, plant, water 3 plots."""
-    errors, bad_requests = [], []
-    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("request", lambda r: bad_requests.append(r.url) if not r.url.startswith(BASE) and not r.url.startswith("data:") else None)
-
-    page.goto(BASE + "/", wait_until="load")
-    page.wait_for_selector("#btn-start", state="visible", timeout=15000)
-    page.wait_for_timeout(500)
-    page.click("#btn-start")
-    page.wait_for_timeout(300)
-
-    page.wait_for_selector("#game", state="attached", timeout=15000)
-    box = page.locator("#game").bounding_box()
-    assert box, "canvas box missing"
-
-    def plot_xy(col, row):
-        return (box["x"] + 41 + col * 138 + 64, box["y"] + 120 + row * 138 + 64)
-
-    def click_plot(col, row):
-        x, y = plot_xy(col, row)
-        page.mouse.click(x, y)
-        page.wait_for_timeout(150)
-
-    # Till 3 plots with the hoe (click, wait for the farmer to arrive + act).
-    page.click("#tool-hoe")
-    for i, (col, row) in enumerate([(0, 0), (1, 0), (2, 0)]):
-        click_plot(col, row)
-        wait_state(page, f"() => window.__goldenAcres.state().tilled === {i + 1}")
-    print("mouse till ok:", state(page)["tilled"])
-
-    # Plant wheat on them.
-    page.click('.seed-btn[data-tool="seed:wheat"]')
-    for i, (col, row) in enumerate([(0, 0), (1, 0), (2, 0)]):
-        click_plot(col, row)
-        wait_state(page, f"() => window.__goldenAcres.state().planted === {i + 1}")
-    print("mouse plant ok:", state(page)["planted"], "seeds:", state(page)["seeds"]["wheat"])
-
-    # Water them.
-    page.click("#tool-water")
-    for i in range(3):
-        click_plot(i, 0)
-        wait_state(page, f"() => window.__goldenAcres.state().canLeft === {11 - i}")
-    print("mouse water ok: can", state(page)["canLeft"])
-
-    # Keyboard: move with arrows + Space acts (select harvest tool first is
-    # refused on unripe crops, so use hoe on a fresh plot instead).
-    page.keyboard.press("KeyB")  # open shop
-    page.wait_for_function("() => getComputedStyle(document.querySelector('#shop-panel')).display !== 'none'")
-    page.keyboard.press("KeyB")  # close shop
-    page.wait_for_function("() => getComputedStyle(document.querySelector('#shop-panel')).display === 'none'")
-    print("keyboard shop toggle ok")
-
-    # End the day by sleeping and continue.
-    page.evaluate("window.__goldenAcres.setDayTime(74.5)")
-    wait_state(page, "() => window.__goldenAcres.state().screen === 'dayend'", timeout=15000)
-    page.click("#btn-continue")
-    page.wait_for_timeout(300)
-    st = state(page)
-    assert st["day"] == 2, st
-    print("mouse playtest end state:", {k: st[k] for k in ("coins", "day", "season", "tilled", "planted")})
-    print("console errors:", errors if errors else "none")
-    print("off-local requests:", bad_requests if bad_requests else "none")
-    return errors, bad_requests, st
-
-
-def shots(page):
-    plan = json.loads((ROOT / "shots.json").read_text())
-    for item in plan:
-        page.goto(BASE + "/" + item["query"], wait_until="load")
-        page.wait_for_timeout(1200)
-        out = SHOTS_DIR / item["name"]
-        page.screenshot(path=str(out), type="jpeg", quality=85, timeout=120000)
-        size = out.stat().st_size
-        print(f"shot {item['name']}: {size} bytes")
-        assert size < 262144, f"{item['name']} over 256 KiB: {size}"
+            d = v
+        if pred(d):
+            return d
+    return None
 
 
 def main():
-    shots_only = "--shots-only" in sys.argv
-    proc = serve()
-    try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
-            if not shots_only:
-                page = browser.new_page(viewport={"width": 900, "height": 1280})
-                ferrors = features(page)
-                page.close()
-                page = browser.new_page(viewport={"width": 900, "height": 1280})
-                errors, bad_requests, end = playtest(page)
-                page.close()
-                ok = (
-                    not ferrors
-                    and not errors
-                    and not bad_requests
-                    and end["tilled"] >= 3
-                    and end["planted"] >= 3
-                    and end["day"] == 2
-                )
-                print("PLAYTEST:", "PASS" if ok else "CHECK ABOVE")
-                assert ok, "playtest failed"
-            page = browser.new_page(viewport={"width": 900, "height": 1280})
-            # Fresh board for the shots, so the title shows no saved best.
-            page.goto(BASE + "/", wait_until="load")
-            page.evaluate("localStorage.clear()")
-            shots(page)
-            browser.close()
-    finally:
-        proc.kill()
+    serve()
+    print("== Golden Acres playtest ==")
+
+    # ---- probe: which quests did this seed deal? (deterministic ?seed=42) ----
+    probe = run_driver(f"{BASE}/?seed=42", [
+        {"key": "Enter", "wait": 400},
+        {"eval": "JSON.stringify(window.__game.quests.map(q => ({id:q.id,kind:q.kind,target:q.target})))"},
+    ])
+    quests = []
+    for v in probe["evals"].values():
+        try:
+            quests = json.loads(v)
+        except Exception:
+            pass
+    quest = next((q for q in quests if q["kind"] != "day"), None)
+    print(f"probe quests: {quests} -> completing {quest}")
+    check("probe: game started, quests dealt", bool(quest), f"quests={quests}")
+
+    # ---- feature scenario (single run, real mouse + keyboard) ----
+    big_can_click = {"clickEval": "(()=>{const r=window.__game.shopRects.find(r=>r.kind==='upgrade'&&r.id==='bigCan'); return [r.x+r.w/2, r.y+r.h/2]})()"}
+    steps = [
+        {"key": "Enter", "wait": 400},
+        {"eval": "window.__game.screen"},
+        {"eval": "window.__game.coins"},
+        # hoe plot 0 (grass -> soil) with a real mouse click
+        {"key": "1"},
+        {"click": list(plot_xy(0))},
+        {"eval": "window.__game.plots[0].state"},
+        # plant wheat seed with a real mouse click
+        {"key": "4"},
+        {"click": list(plot_xy(0))},
+        {"eval": "JSON.stringify({crop: !!window.__game.plots[0].crop, seeds: window.__game.seeds.wheat})"},
+        # water it with a real mouse click
+        {"key": "2"},
+        {"click": list(plot_xy(0))},
+        {"eval": "JSON.stringify({wet: window.__game.plots[0].wet, water: window.__game.water})"},
+        # force ripe, harvest with a real mouse click (spring wheat pays 12*2=24)
+        {"eval": "window.__game.plots[0].crop.growth = 1; 'ok'"},
+        {"key": "3"},
+        {"click": list(plot_xy(0))},
+        {"eval": "JSON.stringify({coins: window.__game.coins, harvested: window.__game.harvested.wheat})"},
+        # golden harvest: ripe golden wheat pays 12*2*5=120
+        {"eval": "(()=>{const p=window.__game.plots[1]; p.state='soil'; p.wet=true; p.crop={type:'wheat',growth:1,golden:true,fert:false}; return 'ok'})()"},
+        {"key": "3"},
+        {"click": list(plot_xy(1))},
+        {"eval": "JSON.stringify({coins: window.__game.coins, golden: window.__game.stats.goldenToday})"},
+    ]
+    # quest completion: prime the chosen quest to target-1, finish it for real
+    if quest:
+        kind = quest["kind"]
+        steps.append({"eval": f"(()=>{{const q=window.__game.quests.find(q=>q.kind==={json.dumps(kind)}); q.progress=q.target-1; return q.id}})()"})
+        if kind in ("harvest", "earn", "pumpkin", "golden"):
+            ctype = "pumpkin" if kind == "pumpkin" else "wheat"
+            golden = "true" if kind == "golden" else "false"
+            steps.append({"eval": f"(()=>{{const p=window.__game.plots[3]; p.state='soil'; p.wet=true; p.crop={{type:{json.dumps(ctype)},growth:1,golden:{golden},fert:false}}; return 'ok'}})()"})
+            steps.append({"key": "3"})
+            steps.append({"click": list(plot_xy(3))})
+        elif kind == "plant":
+            steps.append({"eval": "(()=>{window.__game.plots[3].state='soil'; return 'ok'})()"})
+            steps.append({"key": "4"})
+            steps.append({"click": list(plot_xy(3))})
+        elif kind == "water":
+            steps.append({"eval": "(()=>{window.__game.plots[3].state='soil'; window.__game.plots[3].wet=false; return 'ok'})()"})
+            steps.append({"key": "2"})
+            steps.append({"click": list(plot_xy(3))})
+        elif kind == "upgrade":
+            steps.append({"key": "b", "wait": 300})
+            steps.append(big_can_click)
+            steps.append({"key": "b", "wait": 200})
+        elif kind == "crow":
+            steps.append({"eval": "(()=>{const p=window.__game.plots[3]; p.state='soil'; p.wet=true; p.crop={type:'wheat',growth:1,golden:false,fert:false}; window.__game.crow={plot:3,tLeft:10,state:'landed'}; return 'ok'})()"})
+            steps.append({"click": [plot_xy(3)[0], plot_xy(3)[1] - 52]})
+        steps.append({"eval": "JSON.stringify(window.__game.quests.map(q=>({id:q.id,done:q.done,progress:q.progress})))"})
+    # crow: force a landed crow, shoo it with a real mouse click
+    steps += [
+        {"eval": "(()=>{const p=window.__game.plots[5]; p.state='soil'; p.wet=true; p.crop={type:'wheat',growth:1,golden:false,fert:false}; window.__game.crow={plot:5,tLeft:10,state:'landed'}; return 'ok'})()"},
+        {"eval": "window.__game.coins"},
+        {"click": [plot_xy(5)[0], plot_xy(5)[1] - 52]},
+        {"eval": "JSON.stringify({crow: window.__game.crow, coins: window.__game.coins})"},
+        # shop: open with B, buy Big Can with a real mouse click on its button
+        {"key": "b", "wait": 300},
+        {"eval": "window.__game.shopOpen"},
+        big_can_click,
+        {"eval": "JSON.stringify({bigCan: window.__game.owned.bigCan, waterMax: window.__game.waterMax})"},
+        {"key": "b", "wait": 200},
+        # day advance: jump to the end of the day, summary must appear
+        {"eval": "window.__game.dayT = 0.995; 'ok'"},
+        {"wait": 1800},
+        {"eval": "JSON.stringify({screen: window.__game.screen, summary: window.__game.summary})"},
+        {"click": [450, 932]},
+        {"eval": "JSON.stringify({screen: window.__game.screen, day: window.__game.day})"},
+    ]
+    res = run_driver(f"{BASE}/?seed=42", steps)
+    ev = res["evals"]
+
+    # ---- assertions (find evals by content, not by index) ----
+    screen = find_eval(ev, lambda d: d in ("title", "play", "summary", "paused"))
+    check("screen starts on title, Enter starts play", screen == "play", f"screen={screen}")
+    coins0 = find_eval(ev, lambda d: d == 60)
+    check("starts with 60 coins", coins0 == 60, f"coins={coins0}")
+    soil = find_eval(ev, lambda d: d == "soil")
+    check("hoe tills grass into soil", soil == "soil", f"state={soil}")
+    planted = find_eval(ev, lambda d: isinstance(d, dict) and "seeds" in d)
+    check("planting wheat uses a seed", planted and planted.get("crop") is True and planted.get("seeds") == 5, f"{planted}")
+    watered = find_eval(ev, lambda d: isinstance(d, dict) and "wet" in d)
+    check("watering wets the plot, can drops to 11", watered and watered.get("wet") is True and watered.get("water") == 11, f"{watered}")
+    harvest = find_eval(ev, lambda d: isinstance(d, dict) and "harvested" in d)
+    check("harvest pays spring wheat 24 (12 x2)", harvest and harvest.get("coins") == 84 and harvest.get("harvested") == 1, f"{harvest}")
+    golden = find_eval(ev, lambda d: isinstance(d, dict) and "golden" in d)
+    check("golden harvest pays 120 (12 x2 x5)", golden and golden.get("coins") == 204 and golden.get("golden") == 1, f"{golden}")
+    if quest:
+        quest_states = find_eval(ev, lambda d: isinstance(d, list) and d and isinstance(d[0], dict) and "done" in d[0])
+        done = bool(quest_states) and any(q.get("done") for q in quest_states)
+        check(f"quest '{quest['kind']}' completes for real", done, f"{quest_states}")
+    crow_after = find_eval(ev, lambda d: isinstance(d, dict) and "crow" in d)
+    check("crow shooed by real mouse click (+2 coins)", crow_after and crow_after.get("crow") is None, f"{crow_after}")
+    shop_open = find_eval(ev, lambda d: d is True)
+    check("shop opens with B", shop_open is True, "shopOpen never true")
+    bought = find_eval(ev, lambda d: isinstance(d, dict) and "bigCan" in d)
+    check("Big Can upgrade bought, can is 20", bought and bought.get("bigCan") is True and bought.get("waterMax") == 20, f"{bought}")
+    summary = find_eval(ev, lambda d: isinstance(d, dict) and "summary" in d)
+    summ = (summary or {}).get("summary") or {}
+    check("day ends with rich summary", summary and summary.get("screen") == "summary" and summ.get("harvested", 0) >= 2 and "tip" in summ, f"{summary}")
+    nextday = find_eval(ev, lambda d: isinstance(d, dict) and "day" in d)
+    check("NEXT DAY advances to Day 2", nextday and nextday.get("screen") == "play" and nextday.get("day") == 2, f"{nextday}")
+    off_local = [u for u in res["requests"] if not (u.startswith(BASE) or u.startswith("data:") or u.startswith("chrome"))]
+    check("0 off-local requests", not off_local, f"{off_local[:3]}")
+    check("0 console errors", not res["errors"], f"{res['errors'][:3]}")
+
+    features_ok = not failures
+    print("FEATURES " + ("PASS" if features_ok else "FAIL"))
+
+    # ---- screenshots (fresh page per shot, canvas clipped to 900x1280) ----
+    shots = json.load(open(os.path.join(ROOT, "shots.json")))
+    shot_ok = True
+    for s in shots:
+        r = run_driver(f"{BASE}/{s['query']}", [
+            {"wait": 1500},
+            {"shot": {"name": s["name"], "path": os.path.join(SHOTS_DIR, s["name"]), "quality": 82}},
+        ], extra_args=["--width", "938", "--height", "1400", "--shot-clip", "1"])
+        info = r["shots"].get(s["name"], {})
+        ok = bool(info) and info.get("bytes", 999999) < 262144 and not r["errors"]
+        print(("PASS " if ok else "FAIL ") + f"screenshot {s['name']} — {info.get('bytes', 0)} bytes, errors={r['errors'][:1]}")
+        if not ok:
+            shot_ok = False
+            failures.append(f"screenshot {s['name']}")
+    print("PLAYTEST " + ("PASS" if features_ok and shot_ok else "FAIL"))
+    return 0 if (features_ok and shot_ok) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

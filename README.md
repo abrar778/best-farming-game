@@ -19,32 +19,32 @@ new palettes and slower winter growth. Rain waters every plot for free, the
 well refills your watering can, and each crop pays double in its favourite
 season.
 
-Crops: Wheat (fast), Carrot (hardy), Tomato (sun-loving), Strawberry
-(sweet), Pumpkin (slow, big payout).
+Crops: Wheat (fast), Carrot (hardy), Tomato (sun-loving), Berry (sweet),
+Pumpkin (slow, big payout).
 
-## v2 — depth on the same clean core
+## What v2 adds
 
 - **📜 Quests** — three live objectives on the board below the field
   (harvest 6 crops, earn 150 coins, shoo a crow, buy an upgrade…), each
-  paying bonus coins when finished; a new one takes its place.
+  with a progress bar and a coin reward, auto-replaced on completion.
 - **🐦 Crow events** — about once a minute a crow lands on a crop and
-  eyes it for 12 seconds. Click it to shoo it away (+2 coins) — ignore
-  it and it eats the crop.
+  you have 12 seconds to click it away (+2 coins) or it eats the crop.
 - **✨ Golden crops** — about 1 in 20 seeds grows golden, sparkling at
-  every stage and paying **5×** at harvest.
+  every stage, and pays 5× at harvest.
 - **⬆ Shop upgrades** — five lasting boosts: **Sprinkler** (waters every
-  tilled plot each morning), **Golden Hoe** (hoe tills AND waters in one
-  swing), **Big Watering Can** (20 water instead of 12), **Fertilizer ×5**
-  (next 5 plantings grow twice as fast), **Big Basket** (+25% on every
-  harvest, forever).
-- **Polish** — harvest coin bursts, crops that visibly swell as they grow,
-  stars and a moon as night falls, a rich day-end summary (harvest,
-  earnings, quests, golden crops, crows, plus a season tip), and the same
-  warm cohesive palette throughout.
+  tilled plot each morning, with posts spraying in the field),
+  **Golden Hoe** (hoe tills AND waters in one swing), **Big Watering Can**
+  (12 → 20), **Fertilizer ×5** (next 5 seeds grow twice as fast),
+  **Big Basket** (+25% on every harvest forever).
+- **Polish** — harvest coin-burst particles, crops that visibly swell as
+  they age within a stage, stars and a moon as night falls, and a rich
+  day-end summary (harvest, earnings, quests, golden crops, crows shooed,
+  a season tip, and your best day so far).
 
 ## Controls
 
-- **Mouse:** click a plot to walk there and work it with the current tool.
+- **Mouse:** click a plot to work it with the current tool; click the crow
+  to shoo it; click the Well to refill your can.
 - **1** Hoe · **2** Water · **3** Harvest · **4–8** Seeds · **B** Shop ·
   **N** Sleep (next day) · **P** Pause · **M** Sound on/off
 - **WASD / arrows** move the farmer, **Space** works the plot underfoot.

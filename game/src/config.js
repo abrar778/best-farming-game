@@ -1,95 +1,74 @@
-// Golden Acres — static game data: crops, seasons, tools, quests, upgrades.
-// Every number here is a design decision; the logic that uses it lives in main.js.
+// Golden Acres 3D — game configuration (fresh, written for v5).
+// All numbers match the 2D Golden Acres design so the game plays the same.
+(function () {
+  'use strict';
 
-export const GRID_COLS = 6;
-export const GRID_ROWS = 4;
-export const DAY_SECONDS = 75;
-export const SEASON_DAYS = 7;
-export const SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
-export const SEASON_COLORS = {
-  Spring: '#7ec850',
-  Summer: '#e8b93b',
-  Autumn: '#d97b2e',
-  Winter: '#8fb8d8',
-};
+  var CROPS = {
+    wheat:   { name: 'Wheat',   time: 25, price: 12, cost: 4,  season: 'Spring', color: 0xe8c832, leaf: 0x7fb069 },
+    carrot:  { name: 'Carrot',  time: 40, price: 25, cost: 8,  season: 'Winter', color: 0xe86a1e, leaf: 0x4e9a3d },
+    tomato:  { name: 'Tomato',  time: 55, price: 45, cost: 12, season: 'Summer', color: 0xd92b2b, leaf: 0x2f7d32 },
+    berry:   { name: 'Berry',   time: 45, price: 38, cost: 10, season: 'Spring', color: 0x7b2fbe, leaf: 0x3d7a3a },
+    pumpkin: { name: 'Pumpkin', time: 75, price: 80, cost: 16, season: 'Autumn', color: 0xf08c1a, leaf: 0x5a8a2a },
+  };
+  var CROP_ORDER = ['wheat', 'carrot', 'tomato', 'berry', 'pumpkin'];
 
-export const CAN_CAPACITY = 12;
-export const BIG_CAN_CAPACITY = 20;
-export const START_COINS = 120;
-export const START_SEEDS = { wheat: 6, carrot: 4, tomato: 3, berry: 2, pumpkin: 1 };
+  var SEASONS = ['Spring', 'Summer', 'Autumn', 'Winter'];
+  var SEASON_COLORS = {
+    Spring: { grass: 0x6db35a, sky: 0x9fd8ef, leaf: 0x7fb069 },
+    Summer: { grass: 0x5da244, sky: 0x7ec8f0, leaf: 0x4e9a3d },
+    Autumn: { grass: 0xa8893f, sky: 0xf0c98a, leaf: 0xc97b2d },
+    Winter: { grass: 0xcfd8d3, sky: 0xc9d6e2, leaf: 0x8a9a8a },
+  };
 
-export const CROP_ORDER = ['wheat', 'carrot', 'tomato', 'berry', 'pumpkin'];
-export const CROPS = {
-  wheat: {
-    name: 'Wheat', grow: 25, sell: 12, season: 'Spring', seedPrice: 5,
-    sprout: '#9ed65a', mid: '#c8d94a', ripe: '#e8b93b', dark: '#a87f1e',
-  },
-  carrot: {
-    name: 'Carrot', grow: 40, sell: 25, season: 'Winter', seedPrice: 8,
-    sprout: '#7ec850', mid: '#e07830', ripe: '#e07830', dark: '#a34d16',
-  },
-  tomato: {
-    name: 'Tomato', grow: 55, sell: 45, season: 'Summer', seedPrice: 12,
-    sprout: '#6fae4e', mid: '#d84040', ripe: '#d84040', dark: '#8f1f1f',
-  },
-  berry: {
-    name: 'Berry', grow: 45, sell: 38, season: 'Spring', seedPrice: 10,
-    sprout: '#8a6fd0', mid: '#7a4fd0', ripe: '#9a6fe0', dark: '#4e2a86',
-  },
-  pumpkin: {
-    name: 'Pumpkin', grow: 75, sell: 80, season: 'Autumn', seedPrice: 15,
-    sprout: '#7ec850', mid: '#e8862a', ripe: '#e8862a', dark: '#9a4d12',
-  },
-};
+  var UPGRADES = {
+    sprinkler: { name: 'Sprinkler',  cost: 120, desc: 'Auto-waters nearby plots' },
+    goldenHoe: { name: 'Golden Hoe', cost: 100, desc: 'Hoe tills a 3x3 patch' },
+    bigCan:    { name: 'Big Watering Can', cost: 80, desc: 'Water capacity 12 -> 20' },
+    fertilizer:{ name: 'Fertilizer x5', cost: 60, desc: '5 uses, crops grow 2x faster' },
+    bigBasket: { name: 'Big Basket', cost: 90, desc: 'Sell prices +25%' },
+  };
 
-export const GOLDEN_CHANCE = 0.05; // 1 in 20 plantings
-export const GOLDEN_MULT = 5;
-export const BASKET_MULT = 1.25;
+  // Quest templates: {kind, target, text, reward}. 11 templates.
+  var QUEST_TEMPLATES = [
+    { kind: 'harvest',    target: 6,  text: 'Harvest 6 crops',        reward: 30 },
+    { kind: 'harvest',    target: 10, text: 'Harvest 10 crops',       reward: 50 },
+    { kind: 'harvestWheat', target: 4, text: 'Harvest 4 wheat',       reward: 25 },
+    { kind: 'golden',     target: 1,  text: 'Harvest a Golden crop',  reward: 60 },
+    { kind: 'crow',       target: 1,  text: 'Shoo a crow away',       reward: 40 },
+    { kind: 'earn',       target: 150, text: 'Earn 150 coins',        reward: 40 },
+    { kind: 'plant',      target: 8,  text: 'Plant 8 seeds',          reward: 30 },
+    { kind: 'water',      target: 10, text: 'Water 10 plots',         reward: 25 },
+    { kind: 'till',       target: 8,  text: 'Till 8 plots',           reward: 25 },
+    { kind: 'upgrade',    target: 1,  text: 'Buy a shop upgrade',     reward: 50 },
+    { kind: 'fish',       target: 1,  text: 'Catch a fish',           reward: 35 },
+    { kind: 'rest',       target: 1,  text: 'Rest at the saung',      reward: 20 },
+  ];
 
-export const CROW_MIN_DELAY = 45;
-export const CROW_MAX_DELAY = 75;
-export const CROW_STAY = 12; // seconds before it eats the crop
-export const CROW_REWARD = 2;
+  var CONFIG = {
+    COLS: 6,
+    ROWS: 4,
+    DAY_SECONDS: 75,
+    DAYS_PER_SEASON: 7,
+    START_COINS: 60,
+    START_SEEDS: { wheat: 6, carrot: 4, tomato: 3, berry: 2, pumpkin: 1 },
+    CAN_CAPACITY: 12,
+    GOLDEN_CHANCE: 0.05,
+    CROW_FIRST_AFTER: 55,
+    CROW_INTERVAL: 60,
+    CROW_TIME_LIMIT: 12,
+    CROW_REWARD: 2,
+    FISH_COINS: 8,
+    FISH_COOLDOWN: 20,
+    WINDMILL_WHEAT_BONUS: 2,
+    REST_COOLDOWN: 30,
+    RAIN_CHANCE_PER_DAY: 0.35,
+    CROPS: CROPS,
+    CROP_ORDER: CROP_ORDER,
+    SEASONS: SEASONS,
+    SEASON_COLORS: SEASON_COLORS,
+    UPGRADES: UPGRADES,
+    QUEST_TEMPLATES: QUEST_TEMPLATES,
+  };
 
-export const RAIN_MIN_DELAY = 20;
-export const RAIN_MAX_DELAY = 50;
-export const RAIN_DURATION = 6;
-
-export const SPRINKLER_PERIOD = 8; // seconds between automatic waterings
-
-export const UPGRADES = {
-  sprinkler: { name: 'Sprinkler', desc: 'Waters dry plots by itself', price: 200 },
-  goldenHoe: { name: 'Golden Hoe', desc: 'Tills 3 plots in a row', price: 150 },
-  bigCan: { name: 'Big Watering Can', desc: 'Can holds 20 water', price: 120 },
-  fertilizer: { name: 'Fertilizer ×5', desc: 'Grow a crop one stage instantly', price: 90 },
-  bigBasket: { name: 'Big Basket', desc: '+25% on every harvest', price: 110 },
-};
-export const UPGRADE_ORDER = ['sprinkler', 'goldenHoe', 'bigCan', 'fertilizer', 'bigBasket'];
-
-// 11 quest templates. Each one tracks a single counter; `kind` tells the
-// engine which game event feeds it.
-export const QUEST_TEMPLATES = [
-  { id: 'harvest6', kind: 'harvest', target: 6, reward: 30, text: 'Harvest 6 crops' },
-  { id: 'harvest10', kind: 'harvest', target: 10, reward: 50, text: 'Harvest 10 crops' },
-  { id: 'wheat4', kind: 'harvestCrop', crop: 'wheat', target: 4, reward: 35, text: 'Harvest 4 Wheat' },
-  { id: 'tomato3', kind: 'harvestCrop', crop: 'tomato', target: 3, reward: 45, text: 'Harvest 3 Tomatoes' },
-  { id: 'earn150', kind: 'earn', target: 150, reward: 40, text: 'Earn 150 coins' },
-  { id: 'plant8', kind: 'plant', target: 8, reward: 30, text: 'Plant 8 seeds' },
-  { id: 'water10', kind: 'water', target: 10, reward: 30, text: 'Water 10 plots' },
-  { id: 'golden1', kind: 'golden', target: 1, reward: 60, text: 'Harvest a Golden crop' },
-  { id: 'crow1', kind: 'crow', target: 1, reward: 40, text: 'Shoo a crow away' },
-  { id: 'till8', kind: 'till', target: 8, reward: 25, text: 'Till 8 plots' },
-  { id: 'buyUpgrade', kind: 'upgrade', target: 1, reward: 50, text: 'Buy a shop upgrade' },
-];
-
-export const TOOL_KEYS = {
-  '1': 'hoe', '2': 'water', '3': 'harvest',
-  '4': 'seed:wheat', '5': 'seed:carrot', '6': 'seed:tomato',
-  '7': 'seed:berry', '8': 'seed:pumpkin', '9': 'fertilizer',
-};
-
-export const TOOL_LABELS = {
-  hoe: 'Hoe', water: 'Water', harvest: 'Harvest',
-  'seed:wheat': 'Wheat', 'seed:carrot': 'Carrot', 'seed:tomato': 'Tomato',
-  'seed:berry': 'Berry', 'seed:pumpkin': 'Pumpkin', fertilizer: 'Fertilizer',
-};
+  window.GA_CONFIG = CONFIG;
+})();

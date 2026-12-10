@@ -1,16 +1,93 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Golden Acres — a farming game for make.fun</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css">
+<title>Golden Acres 3D — Make the best farming game</title>
+<link rel="stylesheet" href="./style.css">
 </head>
 <body>
-<main class="stage">
-  <canvas id="game" width="900" height="1280"></canvas>
-</main>
-<script type="module" src="src/main.js"></script>
+<div id="gameWrap">
+  <header id="hudTop">
+    <div class="brand">✦ GOLDEN ACRES <span class="tag3d">3D</span><div class="sub">TILL · PLANT · WATER · HARVEST</div></div>
+    <div class="dayBox"><div id="dayLabel">Day 1</div><div id="seasonLabel">Spring · Sunny</div></div>
+    <div class="clockBox"><div class="clockBarWrap"><div id="clockBar"></div></div><div id="clockLabel">06:00</div></div>
+    <div class="coinBox">🪙 <span id="coins">60</span></div>
+    <div class="waterBox">💧 <span id="water">12 / 12</span></div>
+    <button id="soundBtn" title="Sound (M)">🔇</button>
+    <button id="pauseBtn" title="Pause (P)">⏸</button>
+  </header>
+
+  <aside id="questBoard"></aside>
+
+  <aside id="cropGuide">
+    <div class="cgTitle">CROP GUIDE</div>
+    <div class="cgRow"><span class="dot" style="background:#e8c832"></span><b>Wheat</b><span>25s · sells 12 · ×2 Spring</span></div>
+    <div class="cgRow"><span class="dot" style="background:#e86a1e"></span><b>Carrot</b><span>40s · sells 25 · ×2 Winter</span></div>
+    <div class="cgRow"><span class="dot" style="background:#d92b2b"></span><b>Tomato</b><span>55s · sells 45 · ×2 Summer</span></div>
+    <div class="cgRow"><span class="dot" style="background:#7b2fbe"></span><b>Berry</b><span>45s · sells 38 · ×2 Spring</span></div>
+    <div class="cgRow"><span class="dot" style="background:#f08c1a"></span><b>Pumpkin</b><span>75s · sells 80 · ×2 Autumn</span></div>
+    <div class="cgNote">🎣 Click the pond to fish (+8c) · 🏡 Click the saung to rest (refills water)</div>
+  </aside>
+
+  <div id="statsStrip"><span id="seedsLine"></span><span id="harvLine"></span></div>
+
+  <div id="toolRow">
+    <button data-tool="hoe">🪓<span>Hoe</span><em>1</em></button>
+    <button data-tool="water">💧<span>Water</span><em>2</em></button>
+    <button data-tool="harvest">🧺<span>Harvest</span><em>3</em></button>
+    <button data-tool="wheat">🌾<span>Wheat</span><em>4</em></button>
+    <button data-tool="carrot">🥕<span>Carrot</span><em>5</em></button>
+    <button data-tool="tomato">🍅<span>Tomato</span><em>6</em></button>
+    <button data-tool="berry">🫐<span>Berry</span><em>7</em></button>
+    <button data-tool="pumpkin">🎃<span>Pumpkin</span><em>8</em></button>
+    <button data-act="shop">🛒<span>Shop</span><em>B</em></button>
+    <button data-act="well">🪣<span>Well</span><em>·</em></button>
+  </div>
+
+  <div id="toast"></div>
+
+  <div id="shopModal" class="modal">
+    <div class="modalCard">
+      <h2>🛒 Shop</h2>
+      <h3>Seeds</h3>
+      <div id="shopSeeds"></div>
+      <h3>Upgrades</h3>
+      <div id="shopUpgrades"></div>
+      <p class="hint">Fertilizer: press F on a planted plot to apply (2x growth). Golden Hoe tills 3x3.</p>
+      <button id="shopClose" class="bigBtn">Close</button>
+    </div>
+  </div>
+
+  <div id="summaryModal" class="modal">
+    <div class="modalCard">
+      <h2>🌅 Day Summary</h2>
+      <div id="summaryBody"></div>
+      <button id="nextDayBtn" class="bigBtn">NEXT DAY →</button>
+    </div>
+  </div>
+
+  <div id="titleScreen">
+    <div class="titleCard">
+      <div class="titleLogo">✦ GOLDEN ACRES <span class="tag3d">3D</span></div>
+      <p class="titleSub">A 3D farming game — till, plant, water, harvest across four seasons.</p>
+      <div class="howto">
+        <div>🖱️ <b>Click a plot</b> — the farmer walks over and uses the selected tool</div>
+        <div>🌾 <b>1–8</b> tools &amp; seeds · <b>B</b> shop · <b>N</b> sleep · <b>P</b> pause · <b>M</b> sound</div>
+        <div>💧 Water crops to make them grow · 🌧️ Rain waters everything free</div>
+        <div>🎣 Fish the pond for coins · 🐦 Shoo crows before they eat a crop</div>
+        <div>🏡 Rest at the saung to refill your can · 🌻 Golden crops pay 5×</div>
+        <div>🌬️ The windmill adds +2 coins to every wheat harvest</div>
+      </div>
+      <button id="startBtn" class="bigBtn">▶ START FARMING</button>
+      <div id="titleBest"></div>
+      <div class="foot">Golden Acres · a farming game for make.fun</div>
+    </div>
+  </div>
+</div>
+<script src="./vendor/three.min.js"></script>
+<script src="./src/config.js"></script>
+<script src="./src/render.js"></script>
+<script src="./src/main.js"></script>
 </body>
 </html>

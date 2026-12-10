@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden Acres — Farming Game</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage">
+  <div id="topbar">
+    <div class="tb-left">
+      <div class="brand">🌻 GOLDEN ACRES</div>
+      <div class="subtitle">TILL · PLANT · WATER · HARVEST</div>
+    </div>
+    <div class="tb-mid">
+      <div class="label">DAY</div>
+      <div id="hud-day" class="big">Day 1</div>
+      <div id="hud-season" class="season">Spring · Sunny</div>
+      <div id="hud-clock" class="clock">06:00</div>
+      <div id="daybar"><div id="day-fill"></div></div>
+    </div>
+    <div class="tb-right">
+      <div class="label">COINS</div>
+      <div id="hud-coins" class="coins">🪙 60</div>
+      <div id="hud-can" class="can">💧 12/12</div>
+      <div class="tb-btns">
+        <button id="mute-btn" class="mini-btn">SOUND: OFF</button>
+        <button id="pause-btn" class="mini-btn">II PAUSE</button>
+        <button id="end-day-btn" class="mini-btn">🌙 SLEEP</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="field-wrap">
+    <canvas id="game" width="900" height="720"></canvas>
+    <div id="toast-wrap"></div>
+  </div>
+
+  <div id="toolbar">
+    <button id="tool-hoe" class="tool-btn" data-tool="hoe">🪏<span>Hoe</span><kbd>1</kbd></button>
+    <button id="tool-water" class="tool-btn" data-tool="water">💧<span>Water</span><kbd>2</kbd></button>
+    <button id="tool-harvest" class="tool-btn" data-tool="harvest">🧺<span>Harvest</span><kbd>3</kbd></button>
+    <div class="tool-sep"></div>
+    <button class="tool-btn seed-btn" data-tool="seed:wheat">🌾<span>Wheat</span><kbd>4</kbd></button>
+    <button class="tool-btn seed-btn" data-tool="seed:carrot">🥕<span>Carrot</span><kbd>5</kbd></button>
+    <button class="tool-btn seed-btn" data-tool="seed:tomato">🍅<span>Tomato</span><kbd>6</kbd></button>
+    <button class="tool-btn seed-btn" data-tool="seed:strawberry">🍓<span>Berry</span><kbd>7</kbd></button>
+    <button class="tool-btn seed-btn" data-tool="seed:pumpkin">🎃<span>Pumpkin</span><kbd>8</kbd></button>
+    <div class="tool-sep"></div>
+    <button id="tool-shop" class="tool-btn shop">🛒<span>Shop</span><kbd>B</kbd></button>
+  </div>
+
+  <div id="inventory">
+    <div class="inv-group">
+      <div class="inv-label">SEEDS</div>
+      <div class="inv-row">
+        <span>🌾 <b id="seeds-wheat">3</b></span>
+        <span>🥕 <b id="seeds-carrot">1</b></span>
+        <span>🍅 <b id="seeds-tomato">0</b></span>
+        <span>🍓 <b id="seeds-strawberry">0</b></span>
+        <span>🎃 <b id="seeds-pumpkin">0</b></span>
+      </div>
+    </div>
+    <div class="inv-group">
+      <div class="inv-label">HARVESTED</div>
+      <div class="inv-row">
+        <span>🌾 <b id="harvest-wheat">0</b></span>
+        <span>🥕 <b id="harvest-carrot">0</b></span>
+        <span>🍅 <b id="harvest-tomato">0</b></span>
+        <span>🍓 <b id="harvest-strawberry">0</b></span>
+        <span>🎃 <b id="harvest-pumpkin">0</b></span>
+      </div>
+    </div>
+    <div class="inv-hint">Click a plot to work it · WASD / arrows move · Space acts · N sleeps</div>
+  </div>
+
+  <div id="guide">
+    <div class="inv-label">CROP GUIDE</div>
+    <div class="guide-row">
+      <div class="guide-card"><span class="g-emoji">🌾</span><b>Wheat</b><span>25s · sells 12 · ×2 Spring</span></div>
+      <div class="guide-card"><span class="g-emoji">🥕</span><b>Carrot</b><span>40s · sells 25 · ×2 Winter</span></div>
+      <div class="guide-card"><span class="g-emoji">🍅</span><b>Tomato</b><span>55s · sells 45 · ×2 Summer</span></div>
+      <div class="guide-card"><span class="g-emoji">🍓</span><b>Berry</b><span>45s · sells 38 · ×2 Spring</span></div>
+      <div class="guide-card"><span class="g-emoji">🎃</span><b>Pumpkin</b><span>75s · sells 80 · ×2 Autumn</span></div>
+    </div>
+    <div class="inv-hint">Crops only grow while watered · rain waters everything · the well refills your can</div>
+  </div>
+
+  <div id="shop-panel" style="display:none">
+    <div class="shop-card">
+      <div class="shop-head">
+        <div class="shop-title">🌻 SEED SHOP</div>
+        <button id="shop-close" class="mini-btn">✕ CLOSE</button>
+      </div>
+      <div class="shop-sub">Seeds cost coins. Harvests sell automatically — favourite-season crops pay double!</div>
+      <div id="shop-seeds"></div>
+    </div>
+  </div>
+
+  <div id="overlay-title" class="overlay">
+    <div class="panel">
+      <div class="title-sun">🌻</div>
+      <h1>GOLDEN<br>ACRES</h1>
+      <div class="tagline">Till the soil. Plant the seeds.<br>Water them. Harvest gold.</div>
+      <button id="btn-start" class="big-btn">▶ &nbsp;START FARMING</button>
+      <div class="howto">
+        <b>HOW TO PLAY</b><br>
+        🪏 <b>Hoe (1)</b> — till wild grass into soil<br>
+        🌱 <b>Seeds (4–8)</b> — plant on tilled soil<br>
+        💧 <b>Water (2)</b> — crops only grow when watered<br>
+        🧺 <b>Harvest (3)</b> — pick ripe crops for coins<br>
+        🛒 <b>Shop (B)</b> — buy more seeds · 🌙 <b>Sleep (N)</b> — next day
+      </div>
+      <div id="best-line" class="best"></div>
+      <div class="foot">A complete farming game · runs offline · original art</div>
+    </div>
+  </div>
+
+  <div id="overlay-day" class="overlay" style="display:none">
+    <div class="panel small">
+      <h2 id="day-title">Day 1 complete!</h2>
+      <div id="day-stats" class="day-stats"></div>
+      <button id="btn-continue" class="big-btn">▶ &nbsp;NEXT DAY</button>
+    </div>
+  </div>
+
+  <div id="overlay-paused" class="overlay" style="display:none">
+    <div class="panel small">
+      <h2>PAUSED</h2>
+      <div class="day-stats">Press P or click Resume to keep farming.</div>
+      <button id="btn-resume" class="big-btn" onclick="document.getElementById('overlay-paused').style.display='none'; window.__goldenAcres.game.paused=false;">▶ &nbsp;RESUME</button>
+    </div>
+  </div>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

@@ -1,742 +1,648 @@
-// Golden Acres 3D — game logic (fresh, written for v5).
-// State, input (mouse raycast + keyboard), day/season cycle, quests, shop,
-// crow event, fishing, saung rest, windmill bonus, sprinklers, sound, save.
-(function () {
-  'use strict';
+// Golden Acres 3D — game logic (fresh for v6).
+// 2D-style farming rules on a readable 3D farm: tools, seasons, quests,
+// crow, golden crops, upgrades, pond, windmill, saung.
 
-  var CFG = window.GA_CONFIG;
-  var R = window.GA_RENDER;
+import { GRID_COLS, GRID_ROWS, PLOT, GAP, DAY_LEN, SEASON_LEN, CAN_BASE, FISH_COINS, FISH_COOLDOWN, SAUNG_COOLDOWN, CROW_TIME, GOLDEN_CHANCE, CROPS, CROP_KEYS, SEASONS, UPGRADES, UPGRADE_KEYS, QUEST_TEMPLATES, START, makeRng } from './config.js';
+import { createRenderer } from './render.js';
 
-  // ---- seeded RNG -----------------------------------------------------------
-  var params = new URLSearchParams(location.search);
-  var SEED = parseInt(params.get('seed') || '7', 10) || 7;
-  var SHOT = params.get('shot') || '';
-  var rngState = SEED >>> 0;
-  function rng() {
-    rngState = (rngState + 0x6D2B79F5) >>> 0;
-    var t = rngState;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }
-  function pick(arr) { return arr[Math.floor(rng() * arr.length)]; }
+const params = new URLSearchParams(location.search);
+const SEED = params.get('seed') ? parseInt(params.get('seed'), 10) : null;
+const SHOT = params.get('shot') || '';
+const AUTO = params.get('auto') === '1' || !!SHOT;
+const rng = SEED !== null ? makeRng(SEED) : Math.random;
+const rand = (a, b) => a + rng() * (b - a);
 
-  // ---- state ----------------------------------------------------------------
-  var state = {
-    coins: CFG.START_COINS,
-    seeds: Object.assign({}, CFG.START_SEEDS),
-    water: CFG.CAN_CAPACITY,
-    canCap: CFG.CAN_CAPACITY,
-    day: 1,
-    dayTimer: CFG.DAY_SECONDS,
-    raining: false,
-    rainTimer: 0,
-    tool: 'hoe',
-    upgrades: {},
-    fertUses: 0,
-    paused: false,
-    over: false,
-    freeze: false,
-    started: false,
-    sound: false,
-    stats: { harvested: 0, earned: 0, quests: 0, golden: 0, crows: 0, fish: 0, planted: 0, watered: 0, tilled: 0, wheatBonus: 0 },
-    quests: [],
-    crow: null,          // {r, c, t}
-    crowTimer: CFG.CROW_FIRST_AFTER,
-    fishCooldown: 0,
-    fishCasting: 0,
-    restCooldown: 0,
-    resting: 0,
-    sprinklerTimer: 0,
-    sprayTimer: 0,
-    best: { day: 0, coins: 0 },
-  };
-  var plots = [];
-  for (var r = 0; r < CFG.ROWS; r++) {
-    plots[r] = [];
-    for (var c = 0; c < CFG.COLS; c++) plots[r][c] = { tilled: false, crop: null, growth: 0, stage: 0, watered: false, golden: false, fert: false };
-  }
-  var farmer = { x: 0, z: 5.2, tx: 0, tz: 5.2, walking: false, facing: 0, pending: null };
-  var selected = null; // {r, c} highlighted plot
+const canvas = document.getElementById('scene');
+const R = createRenderer(canvas);
+R.resize();
+window.addEventListener('resize', () => R.resize());
 
+// ---------- state ----------
+const N = GRID_COLS * GRID_ROWS;
+const state = {
+  started: false, paused: false, over: false,
+  coins: START.coins,
+  seeds: { ...START.seeds },
+  water: CAN_BASE, canMax: CAN_BASE,
+  day: 1, dayT: 0.12, // 0..1 through the day (starts morning)
+  seasonIdx: 0,
+  plots: Array.from({ length: N }, () => ({ tilled: false, water: 0, crop: null, growth: 0, stage: -1, golden: false, fert: false })),
+  tool: 'hoe',
+  quests: [],
+  owned: {}, fertCharges: 0,
+  stats: { harvested: 0, earned: 0, planted: 0, watered: 0, golden: 0, crows: 0, fish: 0, rested: 0, questsDone: 0, wheat: 0, pumpkin: 0, upgrades: 0, dayReached: 1 },
+  dayStats: { harvested: 0, earned: 0, golden: 0, crows: 0, fish: 0, planted: 0 },
+  crow: { active: false, plot: -1, timer: 0, flying: 0, from: null, to: null },
+  crowNext: 50,
+  raining: false, rainT: 0, rainNext: rand(28, 45),
+  fishCd: 0, saungCd: 0,
+  farmer: { x: 0, z: 6.4, tx: 0, tz: 6.4, moving: false, dir: 0, walkPhase: 0 },
+  queue: [], // queued actions: {kind:'plot',plot,tool} | {kind:'fish'} | {kind:'saung'}
+  restT: 0,
+  best: parseInt(localStorage.getItem('ga6_best') || '0', 10),
+  soundOn: false,
+};
+const season = () => SEASONS[state.seasonIdx];
+window.GA = { state, R };
+
+// ---------- audio (off by default) ----------
+let actx = null;
+function beep(freq, dur, type, vol) {
+  if (!state.soundOn) return;
   try {
-    var saved = JSON.parse(localStorage.getItem('ga3d-best') || 'null');
-    if (saved) state.best = saved;
-  } catch (e) { /* ignore */ }
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(vol || 0.08, actx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  } catch { /* no audio */ }
+}
+const sfx = {
+  plant: () => beep(420, 0.09, 'triangle', 0.07),
+  water: () => beep(620, 0.12, 'sine', 0.06),
+  harvest: () => { beep(880, 0.1, 'sine', 0.08); setTimeout(() => beep(1320, 0.12, 'sine', 0.07), 70); },
+  coin: () => beep(1560, 0.08, 'square', 0.04),
+  crow: () => { beep(300, 0.15, 'sawtooth', 0.05); setTimeout(() => beep(240, 0.15, 'sawtooth', 0.05), 120); },
+  fish: () => beep(980, 0.14, 'triangle', 0.07),
+  error: () => beep(160, 0.15, 'sawtooth', 0.05),
+};
 
-  // ---- sound ------------------------------------------------------------------
-  var audioCtx = null;
-  function beep(freq, dur, type, vol) {
-    if (!state.sound) return;
-    try {
-      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
-      o.type = type || 'sine'; o.frequency.value = freq;
-      g.gain.setValueAtTime(vol || 0.08, audioCtx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + (dur || 0.12));
-      o.connect(g); g.connect(audioCtx.destination);
-      o.start(); o.stop(audioCtx.currentTime + (dur || 0.12));
-    } catch (e) { /* ignore */ }
-  }
+// ---------- HUD ----------
+const $ = (id) => document.getElementById(id);
+const TOOL_NAMES = { hoe: 'Hoe', water: 'Water', harvest: 'Harvest', wheat: 'Wheat', carrot: 'Carrot', tomato: 'Tomato', berry: 'Berry', pumpkin: 'Pumpkin' };
+function fmtClock() {
+  const h = 6 + state.dayT * 16;
+  const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
+  return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+function updateHUD() {
+  $('coins').textContent = Math.floor(state.coins);
+  $('water').textContent = state.water + ' / ' + state.canMax;
+  $('day').textContent = 'Day ' + state.day;
+  $('season').textContent = season() + (state.raining ? ' · Rain' : ' · Sunny');
+  $('clock').textContent = fmtClock();
+  $('daybar').style.width = (state.dayT * 100).toFixed(1) + '%';
+  $('seeds').textContent = 'SEEDS ' + CROP_KEYS.map((k) => CROPS[k].name + ' ' + state.seeds[k]).join('  ');
+  $('harvested').textContent = 'HARVESTED ' + state.stats.harvested + ' crops · Best day: ' + state.best + ' coins';
+  document.querySelectorAll('#toolbar button').forEach((b) => b.classList.toggle('active', b.dataset.tool === state.tool));
+  $('questlist').innerHTML = state.quests.map((q) => {
+    const pct = Math.min(100, (q.progress / q.goal) * 100);
+    return '<div class="quest"><div class="qtext">📜 ' + q.text + '</div><div class="qbar"><div style="width:' + pct + '%"></div></div><div class="qmeta">' + Math.min(q.progress, q.goal) + '/' + q.goal + ' · Reward +' + q.reward + ' coins</div></div>';
+  }).join('');
+  $('fishcd').textContent = state.fishCd > 0 ? '🎣 pond (' + Math.ceil(state.fishCd) + 's)' : '🎣 Click the pond to fish (+8c)';
+  $('saungcd').textContent = state.saungCd > 0 ? '🛖 saung (' + Math.ceil(state.saungCd) + 's)' : '🛖 Click the saung to rest (refills water)';
+  $('sndbtn').textContent = state.soundOn ? '🔊' : '🔇';
+}
 
-  // ---- DOM --------------------------------------------------------------------
-  var el = {};
-  ['coins', 'water', 'dayLabel', 'seasonLabel', 'clockLabel', 'clockBar', 'seedsLine',
-   'harvLine', 'questBoard', 'toast', 'titleScreen', 'shopModal', 'summaryModal',
-   'summaryBody', 'shopSeeds', 'shopUpgrades', 'startBtn', 'shopClose', 'nextDayBtn',
-   'titleBest', 'pauseBtn', 'soundBtn', 'toolRow'].forEach(function (id) { el[id] = document.getElementById(id); });
-
-  function toast(msg) {
-    el.toast.textContent = msg;
-    el.toast.classList.add('show');
-    clearTimeout(toast._t);
-    toast._t = setTimeout(function () { el.toast.classList.remove('show'); }, 2200);
-  }
-
-  function seasonName() { return CFG.SEASONS[Math.floor((state.day - 1) / CFG.DAYS_PER_SEASON) % 4]; }
-
-  function clockText() {
-    var frac = 1 - state.dayTimer / CFG.DAY_SECONDS;
-    var mins = 6 * 60 + Math.floor(frac * 16 * 60);
-    var h = Math.floor(mins / 60), m = mins % 60;
-    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
-  }
-
-  function updateHUD() {
-    el.coins.textContent = state.coins;
-    el.water.textContent = state.water + ' / ' + state.canCap;
-    el.dayLabel.textContent = 'Day ' + state.day;
-    el.seasonLabel.textContent = seasonName() + (state.raining ? ' · Rain' : ' · Sunny');
-    el.clockLabel.textContent = clockText();
-    el.clockBar.style.width = ((1 - state.dayTimer / CFG.DAY_SECONDS) * 100) + '%';
-    var s = CFG.CROP_ORDER.map(function (k) { return CFG.CROPS[k].name + ' ' + state.seeds[k]; }).join('   ');
-    el.seedsLine.textContent = 'SEEDS   ' + s;
-    var h = state.stats.harvested;
-    el.harvLine.textContent = 'HARVESTED   ' + h + ' crops   ·   Best day: ' + (state.best.coins || 0) + ' coins';
-    // quests
-    var html = '';
-    state.quests.forEach(function (q) {
-      var pct = Math.min(100, Math.round(100 * q.progress / q.target));
-      html += '<div class="quest"><div class="qtext">📜 ' + q.text + '</div>' +
-        '<div class="qbar"><div class="qfill" style="width:' + pct + '%"></div><span>' + Math.min(q.progress, q.target) + ' / ' + q.target + '</span></div>' +
-        '<div class="qreward">Reward +' + q.reward + ' coins</div></div>';
-    });
-    el.questBoard.innerHTML = html;
-    // toolbar active state
-    var btns = el.toolRow.querySelectorAll('button');
-    btns.forEach(function (b) { b.classList.toggle('active', b.dataset.tool === state.tool); });
-  }
-
-  // ---- quests -----------------------------------------------------------------
-  function dealQuests(n) {
-    var pool = CFG.QUEST_TEMPLATES.slice();
-    var out = [];
-    while (out.length < n && pool.length) {
-      var i = Math.floor(rng() * pool.length);
-      var t = pool.splice(i, 1)[0];
-      out.push({ kind: t.kind, target: t.target, text: t.text, reward: t.reward, progress: 0 });
-    }
-    return out;
-  }
-
-  function questEvent(kind, amount) {
-    amount = amount || 1;
-    state.quests.forEach(function (q) {
-      if (q.kind === kind && q.progress < q.target) {
-        q.progress = Math.min(q.target, q.progress + amount);
-        if (q.progress >= q.target) {
-          state.coins += q.reward;
-          state.stats.quests++;
-          toast('Quest complete: ' + q.text + '  +' + q.reward + ' coins!');
-          beep(880, 0.15, 'sine', 0.1); setTimeout(function () { beep(1174, 0.2, 'sine', 0.1); }, 120);
-          setTimeout(function () {
-            var pool = CFG.QUEST_TEMPLATES.filter(function (t) { return !state.quests.some(function (x) { return x.kind === t.kind && x.text === t.text; }); });
-            if (pool.length) {
-              var t = pick(pool);
-              var ix = state.quests.indexOf(q);
-              state.quests[ix] = { kind: t.kind, target: t.target, text: t.text, reward: t.reward, progress: 0 };
-              updateHUD();
-            }
-          }, 800);
-        }
+// ---------- quests ----------
+function questProgress(kind, n) {
+  state.quests.forEach((q) => {
+    if (q.kind === kind || (kind === 'harvest' && (q.kind === 'wheat' || q.kind === 'pumpkin'))) {
+      if (kind === 'harvest' && q.kind !== 'harvest') {
+        // crop-specific quest counts only its own crop; handled by caller via kind
       }
-    });
-    updateHUD();
-  }
-
-  // ---- tools ------------------------------------------------------------------
-  var TOOL_KEYS = { '1': 'hoe', '2': 'water', '3': 'harvest', '4': 'wheat', '5': 'carrot', '6': 'tomato', '7': 'berry', '8': 'pumpkin' };
-
-  function selectTool(t) {
-    state.tool = t;
-    updateHUD();
-  }
-
-  function plotAt(r, c) { return plots[r][c]; }
-
-  function applyTool(r, c, tool) {
-    tool = tool || state.tool;
-    var p = plotAt(r, c);
-    if (!p) return false;
-    if (tool === 'hoe') {
-      if (p.tilled) return false;
-      var targets = [[r, c]];
-      if (state.upgrades.goldenHoe) {
-        for (var dr = -1; dr <= 1; dr++) for (var dc = -1; dc <= 1; dc++) {
-          var rr = r + dr, cc = c + dc;
-          if (rr >= 0 && rr < CFG.ROWS && cc >= 0 && cc < CFG.COLS && !plots[rr][cc].tilled) targets.push([rr, cc]);
-        }
-      }
-      targets.forEach(function (t) { plots[t[0]][t[1]].tilled = true; state.stats.tilled++; R.updatePlot(t[0], t[1], plots[t[0]][t[1]]); });
-      questEvent('till', targets.length);
-      beep(220, 0.08, 'triangle', 0.07);
-      return true;
+      q.progress = Math.min(q.goal, q.progress + n);
     }
-    if (tool === 'water') {
-      if (!p.tilled || p.watered) return false;
-      if (state.water <= 0) { toast('Can is empty — click the Well!'); beep(150, 0.15, 'square', 0.06); return false; }
-      state.water--;
-      p.watered = true;
-      state.stats.watered++;
-      R.updatePlot(r, c, p);
-      questEvent('water');
-      beep(320, 0.1, 'sine', 0.06);
-      return true;
+  });
+  checkQuests();
+}
+function bump(kind, n) {
+  state.quests.forEach((q) => { if (q.kind === kind) q.progress = Math.min(q.goal, q.progress + (n || 1)); });
+  checkQuests();
+}
+function checkQuests() {
+  state.quests.forEach((q) => {
+    if (!q.done && q.progress >= q.goal) {
+      q.done = true;
+      state.coins += q.reward;
+      state.stats.questsDone++;
+      state.dayStats.quests = (state.dayStats.quests || 0) + 1;
+      toast('Quest complete: ' + q.text + ' (+' + q.reward + ' coins)');
+      sfx.coin();
+      setTimeout(() => replaceQuest(q), 600);
     }
-    if (tool === 'harvest') {
-      if (!p.crop || p.growth < 1) return false;
-      var def = CFG.CROPS[p.crop];
-      var pay = def.price;
-      if (def.season === seasonName()) pay *= 2;
-      if (p.golden) pay *= 5;
-      if (state.upgrades.bigBasket) pay = Math.round(pay * 1.25);
-      if (p.crop === 'wheat') { pay += CFG.WINDMILL_WHEAT_BONUS; state.stats.wheatBonus += CFG.WINDMILL_WHEAT_BONUS; }
-      state.coins += pay;
-      state.stats.harvested++;
-      state.stats.earned += pay;
-      if (p.golden) { state.stats.golden++; questEvent('golden'); }
-      questEvent('harvest');
-      if (p.crop === 'wheat') questEvent('harvestWheat');
-      questEvent('earn', pay);
-      var w = R.plotWorld(r, c);
-      R.burst(w.x, w.z, 0xffd700);
-      if (p.golden) R.sparkle(w.x, w.z);
-      p.crop = null; p.growth = 0; p.stage = 0; p.watered = false; p.golden = false; p.fert = false;
-      R.updatePlot(r, c, p);
-      beep(660, 0.1, 'sine', 0.09); setTimeout(function () { beep(990, 0.14, 'sine', 0.09); }, 90);
-      updateHUD();
-      return true;
-    }
-    // seeds
-    if (CFG.CROPS[tool]) {
-      if (!p.tilled || p.crop) return false;
-      if (state.seeds[tool] <= 0) { toast('No ' + CFG.CROPS[tool].name + ' seeds — buy more in the Shop (B)'); beep(150, 0.15, 'square', 0.06); return false; }
-      state.seeds[tool]--;
-      p.crop = tool;
-      p.growth = 0; p.stage = 0;
-      p.golden = rng() < CFG.GOLDEN_CHANCE;
-      if (p.golden) toast('✨ A Golden ' + CFG.CROPS[tool].name + ' sprouted! (5x payout)');
-      state.stats.planted++;
-      questEvent('plant');
-      R.updatePlot(r, c, p);
-      beep(440, 0.09, 'sine', 0.07);
-      updateHUD();
-      return true;
-    }
-    return false;
+  });
+  updateHUD();
+}
+function replaceQuest(old) {
+  const used = new Set(state.quests.map((q) => q.id));
+  const pool = QUEST_TEMPLATES.filter((t) => !used.has(t.id));
+  const t = pool.length ? pool[Math.floor(rng() * pool.length)] : QUEST_TEMPLATES[Math.floor(rng() * QUEST_TEMPLATES.length)];
+  const idx = state.quests.indexOf(old);
+  if (idx >= 0) state.quests[idx] = { ...t, progress: t.kind === 'day' ? state.day : 0, done: false };
+  updateHUD();
+}
+function seedQuests() {
+  const pool = [...QUEST_TEMPLATES];
+  state.quests = [];
+  for (let i = 0; i < 3; i++) {
+    const t = pool.splice(Math.floor(rng() * pool.length), 1)[0];
+    state.quests.push({ ...t, progress: t.kind === 'day' ? state.day : 0, done: false });
   }
+}
 
-  function applyFertilizer(r, c) {
-    var p = plotAt(r, c);
-    if (!p || !p.crop || p.fert || state.fertUses <= 0) return false;
-    state.fertUses--;
-    p.fert = true;
-    toast('Fertilizer applied — grows 2x faster');
-    return true;
-  }
+// ---------- toast ----------
+let toastTimer = null;
+function toast(msg) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
 
-  // ---- farmer movement ----------------------------------------------------------
-  function farmerGoTo(x, z, pending) {
-    farmer.tx = x; farmer.tz = z; farmer.pending = pending || null;
-    farmer.walking = true;
-    farmer.facing = Math.atan2(x - farmer.x, z - farmer.z);
-    R.setFarmerFacing(farmer.facing);
+// ---------- farming actions ----------
+function plotXY(i) {
+  const gridW = GRID_COLS * PLOT + (GRID_COLS - 1) * GAP;
+  const gridD = GRID_ROWS * PLOT + (GRID_ROWS - 1) * GAP;
+  const c = i % GRID_COLS, r = Math.floor(i / GRID_COLS);
+  return { x: -gridW / 2 + PLOT / 2 + c * (PLOT + GAP), z: -gridD / 2 + PLOT / 2 + r * (PLOT + GAP) };
+}
+function refreshPlot(i) {
+  const p = state.plots[i];
+  R.setPlot(i, p.tilled, p.water > 0);
+  R.setCrop(i, p.crop, p.crop ? p.stage : -1, p.golden);
+}
+function hoePlot(i) {
+  const p = state.plots[i];
+  if (p.tilled) return false;
+  const idxs = state.owned.goldhoe ? neighbors3(i) : [i];
+  let did = false;
+  idxs.forEach((j) => { if (!state.plots[j].tilled) { state.plots[j].tilled = true; refreshPlot(j); did = true; } });
+  if (did) sfx.plant();
+  return did;
+}
+function neighbors3(i) {
+  const c = i % GRID_COLS, r = Math.floor(i / GRID_COLS), out = [];
+  for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+    const cc = c + dc, rr = r + dr;
+    if (cc >= 0 && cc < GRID_COLS && rr >= 0 && rr < GRID_ROWS) out.push(rr * GRID_COLS + cc);
   }
+  return out;
+}
+function plantSeed(i, key) {
+  const p = state.plots[i];
+  if (!p.tilled || p.crop || state.seeds[key] <= 0) return false;
+  state.seeds[key]--;
+  p.crop = key; p.growth = 0; p.stage = 0;
+  p.golden = rng() < GOLDEN_CHANCE;
+  p.fert = false;
+  if (state.fertCharges > 0) { state.fertCharges--; p.fert = true; }
+  state.stats.planted++; state.dayStats.planted++;
+  bump('plant', 1);
+  refreshPlot(i);
+  sfx.plant();
+  return true;
+}
+function waterPlot(i) {
+  const p = state.plots[i];
+  if (!p.tilled || p.water >= 1 || state.water <= 0) return false;
+  state.water--;
+  p.water = 1;
+  state.stats.watered++;
+  bump('water', 1);
+  refreshPlot(i);
+  sfx.water();
+  return true;
+}
+function harvestPlot(i) {
+  const p = state.plots[i];
+  if (!p.crop || p.stage < 3) return false;
+  const c = CROPS[p.crop];
+  let pay = c.sell;
+  if (season() === c.season) pay *= 2;
+  if (p.golden) pay *= 5;
+  if (state.owned.bigbasket) pay *= 1.25;
+  pay = Math.round(pay);
+  if (p.crop === 'wheat') pay += 2; // windmill bonus
+  state.coins += pay;
+  state.stats.harvested++; state.dayStats.harvested++;
+  state.stats.earned += pay; state.dayStats.earned += pay;
+  if (p.golden) { state.stats.golden++; state.dayStats.golden++; bump('golden', 1); }
+  if (p.crop === 'wheat') { state.stats.wheat++; bump('wheat', 1); }
+  if (p.crop === 'pumpkin') { state.stats.pumpkin++; bump('pumpkin', 1); }
+  bump('harvest', 1); bump('earn', pay);
+  R.burstAt(i, p.golden ? 0xffd700 : 0xffe97a);
+  p.crop = null; p.growth = 0; p.stage = -1; p.golden = false; p.water = 0; p.fert = false;
+  R.clearGoldenRings();
+  state.plots.forEach((pp, j) => { if (pp.crop && pp.golden) R.setCrop(j, pp.crop, pp.stage, true); });
+  refreshPlot(i);
+  sfx.harvest();
+  return true;
+}
+function useToolOnPlot(i, toolOverride) {
+  const t = toolOverride || state.tool;
+  if (t === 'hoe') return hoePlot(i);
+  if (t === 'water') return waterPlot(i);
+  if (t === 'harvest') return harvestPlot(i);
+  return plantSeed(i, t);
+}
 
-  function farmerStep(dt) {
-    if (!farmer.walking) { R.setFarmer(farmer.x, farmer.z, false); return; }
-    var dx = farmer.tx - farmer.x, dz = farmer.tz - farmer.z;
-    var d = Math.sqrt(dx * dx + dz * dz);
-    var speed = 5.0;
-    if (d < 0.15) {
-      farmer.x = farmer.tx; farmer.z = farmer.tz; farmer.walking = false;
-      R.setFarmer(farmer.x, farmer.z, false);
-      if (farmer.pending) { var pd = farmer.pending; farmer.pending = null; pd(); }
-      return;
-    }
-    farmer.x += (dx / d) * speed * dt;
-    farmer.z += (dz / d) * speed * dt;
-    R.setFarmer(farmer.x, farmer.z, true);
-  }
+// ---------- action queue (farmer walks to each queued job in order) ----------
+function queueTarget(a) {
+  if (a.kind === 'plot') return plotXY(a.plot);
+  if (a.kind === 'fish') return { x: -4.9, z: 2.8 };
+  if (a.kind === 'saung') return { x: -5.3, z: -3.2 };
+  return { x: 0, z: 0 };
+}
+function enqueue(a) {
+  state.queue.push(a);
+}
 
-  // ---- click handling ------------------------------------------------------------
-  function onCanvasClick(clientX, clientY) {
-    if (!state.started || state.paused || state.over) return;
-    var hit = R.pick(clientX, clientY);
-    if (!hit) return;
-    if (hit.kind === 'crow') { shooCrow(); return; }
-    if (hit.kind === 'pond') { castLine(); return; }
-    if (hit.kind === 'saung') { goRest(); return; }
-    if (hit.kind === 'well') { refillWell(); return; }
-    if (hit.kind === 'plot') {
-      var w = R.plotWorld(hit.r, hit.c);
-      selected = { r: hit.r, c: hit.c };
-      R.setHighlight(hit.r, hit.c);
-      var tool = state.tool;
-      farmerGoTo(w.x, w.z + 1.3, function () { applyTool(hit.r, hit.c, tool); });
-    }
-  }
+// ---------- pond / saung / well ----------
+function fish() {
+  if (state.fishCd > 0) { sfx.error(); return false; }
+  state.fishCd = FISH_COOLDOWN;
+  state.coins += FISH_COINS;
+  state.stats.fish++; state.dayStats.fish++;
+  state.stats.earned += FISH_COINS; state.dayStats.earned += FISH_COINS;
+  bump('fish', 1); bump('earn', FISH_COINS);
+  toast('Caught a fish! +' + FISH_COINS + ' coins');
+  sfx.fish();
+  updateHUD();
+  return true;
+}
+function rest() {
+  if (state.saungCd > 0 || state.restT > 0) { sfx.error(); return false; }
+  state.restT = 2.5;
+  return true;
+}
+function finishRest() {
+  state.restT = 0;
+  state.saungCd = SAUNG_COOLDOWN;
+  state.water = state.canMax;
+  state.stats.rested++;
+  bump('saung', 1);
+  toast('Rested at the saung — water can refilled');
+  updateHUD();
+}
+function refillWell() {
+  if (state.water >= state.canMax) return false;
+  state.water = state.canMax;
+  toast('Water can refilled at the well');
+  updateHUD();
+  return true;
+}
 
-  function refillWell() {
-    state.water = state.canCap;
-    toast('Well refilled the can (' + state.canCap + ')');
-    beep(500, 0.1, 'sine', 0.07);
-    updateHUD();
-  }
+// ---------- crow ----------
+function spawnCrow() {
+  const candidates = state.plots.map((p, i) => (p.crop ? i : -1)).filter((i) => i >= 0);
+  if (!candidates.length) { state.crowNext = rand(40, 60); return; }
+  const plot = candidates[Math.floor(rng() * candidates.length)];
+  const pos = plotXY(plot);
+  state.crow = { active: true, plot, timer: CROW_TIME, flying: 0, from: { x: -12, y: 6, z: -8 }, to: { x: pos.x, y: 1.1, z: pos.z } };
+  R.crow.visible = true;
+  R.crow.position.set(-12, 6, -8);
+  sfx.crow();
+  toast('A crow is eyeing your crops — click it!');
+}
+function shooCrow() {
+  if (!state.crow.active) return false;
+  state.crow.active = false;
+  state.crow.flying = 1;
+  state.coins += 2;
+  state.stats.crows++; state.dayStats.crows++;
+  bump('crow', 1); bump('earn', 2);
+  toast('Crow shooed! +2 coins');
+  sfx.coin();
+  state.crowNext = rand(50, 75);
+  updateHUD();
+  return true;
+}
+function crowEats() {
+  const p = state.plots[state.crow.plot];
+  if (p && p.crop) { p.crop = null; p.growth = 0; p.stage = -1; p.golden = false; p.water = 0; refreshPlot(state.crow.plot); }
+  state.crow.active = false;
+  state.crow.flying = 1;
+  toast('The crow ate a crop!');
+  state.crowNext = rand(50, 75);
+}
 
-  // ---- fishing ---------------------------------------------------------------------
-  function castLine() {
-    if (state.fishCooldown > 0) { toast('Fishing… wait ' + Math.ceil(state.fishCooldown) + 's'); return; }
-    if (state.fishCasting > 0) return;
-    state.fishCasting = 1.4;
-    toast('🎣 Casting a line…');
-    beep(300, 0.2, 'sine', 0.06);
-  }
-  function fishCaught() {
-    state.fishCooldown = CFG.FISH_COOLDOWN;
-    state.coins += CFG.FISH_COINS;
-    state.stats.fish++;
-    state.stats.earned += CFG.FISH_COINS;
-    questEvent('fish');
-    questEvent('earn', CFG.FISH_COINS);
-    R.fishSplash();
-    toast('🐟 Caught a fish! +' + CFG.FISH_COINS + ' coins');
-    beep(700, 0.12, 'sine', 0.09); setTimeout(function () { beep(1050, 0.15, 'sine', 0.09); }, 100);
-    updateHUD();
-  }
+// ---------- day cycle ----------
+function endDay() {
+  const earned = state.dayStats.earned;
+  if (earned > state.best) { state.best = earned; localStorage.setItem('ga6_best', String(earned)); }
+  state.dayStats.quests = state.dayStats.quests || 0;
+  $('sum-title').textContent = 'Day ' + state.day + ' Complete';
+  $('sum-body').innerHTML =
+    '<div><b>' + state.dayStats.harvested + '</b> crops harvested</div>' +
+    '<div><b>' + earned + '</b> coins earned</div>' +
+    '<div><b>' + state.dayStats.quests + '</b> quests completed</div>' +
+    '<div><b>' + state.dayStats.golden + '</b> golden crops · <b>' + state.dayStats.crows + '</b> crows shooed</div>' +
+    '<div><b>' + state.dayStats.fish + '</b> fish caught · <b>' + state.dayStats.planted + '</b> seeds planted</div>' +
+    '<div class="sumbest">Best day: ' + state.best + ' coins</div>';
+  $('summary').classList.remove('hidden');
+  state.paused = true;
+}
+function nextDay() {
+  $('summary').classList.add('hidden');
+  state.day++;
+  state.dayT = 0.08;
+  state.seasonIdx = Math.floor((state.day - 1) / SEASON_LEN) % 4;
+  state.dayStats = { harvested: 0, earned: 0, golden: 0, crows: 0, fish: 0, planted: 0, quests: 0 };
+  state.plots.forEach((p, i) => { if (p.crop) { p.water = 0; refreshPlot(i); } });
+  state.stats.dayReached = state.day;
+  state.quests.forEach((q) => { if (q.kind === 'day') q.progress = state.day; });
+  checkQuests();
+  R.setSeason(season());
+  state.paused = false;
+  updateHUD();
+}
+function sleepDay() {
+  if (!state.started || state.paused) return;
+  endDay();
+}
 
-  // ---- saung rest --------------------------------------------------------------------
-  function goRest() {
-    if (state.restCooldown > 0) { toast('Saung rest… wait ' + Math.ceil(state.restCooldown) + 's'); return; }
-    if (state.resting > 0) return;
-    farmerGoTo(-8.6, -3.2, function () {
-      state.resting = 2.5;
-      toast('😌 Resting at the saung…');
-    });
-  }
-  function restDone() {
-    state.restCooldown = CFG.REST_COOLDOWN;
-    state.water = state.canCap;
-    questEvent('rest');
-    toast('Rested! Water can refilled ☕');
-    beep(520, 0.15, 'sine', 0.08);
-    updateHUD();
-  }
-
-  // ---- crow ----------------------------------------------------------------------------
-  function spawnCrow() {
-    var candidates = [];
-    for (var r = 0; r < CFG.ROWS; r++) for (var c = 0; c < CFG.COLS; c++) {
-      if (plots[r][c].crop && plots[r][c].growth >= 0.5) candidates.push([r, c]);
-    }
-    if (!candidates.length) { state.crowTimer = 20; return; }
-    var t = pick(candidates);
-    state.crow = { r: t[0], c: t[1], t: CFG.CROW_TIME_LIMIT };
-    R.spawnCrow(t[0], t[1]);
-    toast('🐦 A crow landed! Click it to shoo it away!');
-    beep(200, 0.2, 'square', 0.06);
-  }
-  function shooCrow() {
-    if (!state.crow) return;
-    R.removeCrow();
-    state.coins += CFG.CROW_REWARD;
-    state.stats.crows++;
-    questEvent('crow');
-    questEvent('earn', CFG.CROW_REWARD);
-    toast('Crow shooed! +' + CFG.CROW_REWARD + ' coins');
-    beep(800, 0.1, 'sine', 0.08);
-    state.crow = null;
-    state.crowTimer = CFG.CROW_INTERVAL;
-    updateHUD();
-  }
-  function crowEats() {
-    var cr = state.crow;
-    R.removeCrow();
-    if (cr) {
-      var p = plots[cr.r][cr.c];
-      if (p.crop) { p.crop = null; p.growth = 0; p.stage = 0; p.golden = false; p.fert = false; R.updatePlot(cr.r, cr.c, p); }
-      toast('🐦 The crow ate a crop!');
-    }
-    state.crow = null;
-    state.crowTimer = CFG.CROW_INTERVAL;
-  }
-
-  // ---- shop ------------------------------------------------------------------------------
-  function openShop() {
-    var sHtml = '';
-    CFG.CROP_ORDER.forEach(function (k) {
-      var d = CFG.CROPS[k];
-      sHtml += '<div class="shopItem"><span class="sname">' + d.name + ' seed</span><span class="sprice">' + d.cost + 'c</span><button data-seed="' + k + '">Buy</button></div>';
-    });
-    el.shopSeeds.innerHTML = sHtml;
-    var uHtml = '';
-    Object.keys(CFG.UPGRADES).forEach(function (k) {
-      var u = CFG.UPGRADES[k];
-      var owned = state.upgrades[k];
-      var fertLine = (k === 'fertilizer') ? ' (' + state.fertUses + ' left)' : '';
-      uHtml += '<div class="shopItem"><span class="sname">' + u.name + fertLine + '<br><small>' + u.desc + '</small></span><span class="sprice">' + u.cost + 'c</span><button data-upg="' + k + '"' + (owned && k !== 'fertilizer' ? ' disabled' : '') + '>' + (owned && k !== 'fertilizer' ? 'Owned' : 'Buy') + '</button></div>';
-    });
-    el.shopUpgrades.innerHTML = uHtml;
-    el.shopModal.classList.add('show');
-  }
-  function closeShop() { el.shopModal.classList.remove('show'); }
-
-  function buySeed(k) {
-    var d = CFG.CROPS[k];
-    if (state.coins < d.cost) { toast('Not enough coins!'); beep(150, 0.15, 'square', 0.06); return false; }
-    state.coins -= d.cost;
-    state.seeds[k]++;
-    beep(760, 0.1, 'sine', 0.08);
-    openShop(); updateHUD();
-    return true;
-  }
-  function buyUpgrade(k) {
-    var u = CFG.UPGRADES[k];
-    if (state.coins < u.cost) { toast('Not enough coins!'); beep(150, 0.15, 'square', 0.06); return false; }
-    if (state.upgrades[k] && k !== 'fertilizer') return false;
+// ---------- shop ----------
+function openShop() { renderShop(); $('shop').classList.remove('hidden'); }
+function closeShop() { $('shop').classList.add('hidden'); }
+function renderShop() {
+  $('shop-seeds').innerHTML = CROP_KEYS.map((k) => {
+    const c = CROPS[k];
+    return '<div class="shoprow"><span>' + c.name + ' seed</span><span>' + c.seedCost + 'c</span><button data-seed="' + k + '" ' + (state.coins < c.seedCost ? 'disabled' : '') + '>Buy</button></div>';
+  }).join('');
+  $('shop-upgrades').innerHTML = UPGRADE_KEYS.map((k) => {
+    const u = UPGRADES[k];
+    const owned = state.owned[k] && k !== 'fertilizer';
+    const can = !owned && state.coins >= u.cost;
+    const label = k === 'fertilizer' ? 'Buy (' + state.fertCharges + ' left)' : owned ? 'Owned ✓' : 'Buy';
+    return '<div class="shoprow"><span>' + u.icon + ' ' + u.name + '<small>' + u.desc + '</small></span><span>' + u.cost + 'c</span><button data-upg="' + k + '" ' + (!can ? 'disabled' : '') + '>' + label + '</button></div>';
+  }).join('');
+  document.querySelectorAll('#shop [data-seed]').forEach((b) => b.onclick = () => {
+    const k = b.dataset.seed, c = CROPS[k];
+    if (state.coins < c.seedCost) return;
+    state.coins -= c.seedCost; state.seeds[k]++;
+    sfx.coin(); renderShop(); updateHUD();
+  });
+  document.querySelectorAll('#shop [data-upg]').forEach((b) => b.onclick = () => {
+    const k = b.dataset.upg, u = UPGRADES[k];
+    if (state.coins < u.cost) return;
+    if (k !== 'fertilizer' && state.owned[k]) return;
     state.coins -= u.cost;
-    if (k === 'fertilizer') { state.fertUses += 5; }
-    else {
-      state.upgrades[k] = true;
-      if (k === 'bigCan') { state.canCap = 20; state.water = Math.min(state.water, 20); }
-    }
-    questEvent('upgrade');
-    toast('Bought ' + u.name + '!');
-    beep(880, 0.12, 'sine', 0.09);
-    openShop(); updateHUD();
-    return true;
-  }
+    if (k === 'fertilizer') state.fertCharges += 5;
+    else { state.owned[k] = true; if (k === 'bigcan') { state.canMax = 20; state.water = Math.min(state.water, 20); } if (k === 'sprinkler') R.setSprinklers(true); }
+    state.stats.upgrades++; bump('upgrade', 1);
+    toast(u.name + ' bought!');
+    sfx.coin(); renderShop(); updateHUD();
+  });
+}
 
-  // ---- day cycle ---------------------------------------------------------------------------
-  function startDay() {
-    state.dayTimer = CFG.DAY_SECONDS;
-    state.raining = rng() < CFG.RAIN_CHANCE_PER_DAY;
-    state.rainTimer = state.raining ? 20 : 0;
-    R.setRaining(state.raining);
+// ---------- input ----------
+function farmerTarget(x, z) { state.farmer.tx = x; state.farmer.tz = z; state.farmer.moving = true; }
+function actOnPlot(i) {
+  const pos = plotXY(i);
+  const d = Math.hypot(state.farmer.x - pos.x, state.farmer.z - pos.z);
+  if (d < 1.4) useToolOnPlot(i);
+  else enqueue({ kind: 'plot', plot: i, tool: state.tool });
+}
+canvas.addEventListener('click', (e) => {
+  if (!state.started || state.paused || state.restT > 0) return;
+  // crow first
+  if (state.crow.active && R.crow.visible) {
+    const hit = R.pickAt(e.clientX, e.clientY, [R.crow]);
+    if (hit) { shooCrow(); return; }
+  }
+  if (R.pickAt(e.clientX, e.clientY, [R.pond])) {
+    enqueue({ kind: 'fish' });
+    return;
+  }
+  if (R.pickAt(e.clientX, e.clientY, [R.saung])) {
+    enqueue({ kind: 'saung' });
+    return;
+  }
+  if (R.pickAt(e.clientX, e.clientY, [R.well])) { refillWell(); return; }
+  const i = R.plotIndexAt(e.clientX, e.clientY);
+  if (i >= 0) actOnPlot(i);
+});
+document.getElementById('crow-marker').addEventListener('click', () => { if (state.crow.active) shooCrow(); });
+window.addEventListener('keydown', (e) => {
+  if (!state.started) return;
+  const k = e.key.toLowerCase();
+  const tools = ['hoe', 'water', 'harvest', 'wheat', 'carrot', 'tomato', 'berry', 'pumpkin'];
+  if (k >= '1' && k <= '8') { state.tool = tools[parseInt(k, 10) - 1]; updateHUD(); }
+  else if (k === 'b') { $('shop').classList.contains('hidden') ? openShop() : closeShop(); }
+  else if (k === 'n') sleepDay();
+  else if (k === 'p') { state.paused = !state.paused; toast(state.paused ? 'Paused' : 'Resumed'); }
+  else if (k === 'm') { state.soundOn = !state.soundOn; updateHUD(); }
+  else if (k === 'w' || k === 'a' || k === 's' || k === 'd') {
+    const st = 1.6;
+    if (k === 'w') farmerTarget(state.farmer.x, state.farmer.z - st);
+    if (k === 's') farmerTarget(state.farmer.x, state.farmer.z + st);
+    if (k === 'a') farmerTarget(state.farmer.x - st, state.farmer.z);
+    if (k === 'd') farmerTarget(state.farmer.x + st, state.farmer.z);
+  } else if (k === ' ') {
+    e.preventDefault();
+    let best = -1, bd = 1e9;
+    state.plots.forEach((p, i) => { const pos = plotXY(i); const d = Math.hypot(state.farmer.x - pos.x, state.farmer.z - pos.z); if (d < bd) { bd = d; best = i; } });
+    if (best >= 0) useToolOnPlot(best);
+  }
+});
+document.querySelectorAll('#toolbar button').forEach((b) => b.addEventListener('click', () => {
+  if (b.dataset.tool === 'shop') { openShop(); return; }
+  if (b.dataset.tool === 'well') { refillWell(); return; }
+  state.tool = b.dataset.tool; updateHUD();
+}));
+$('shopclose').addEventListener('click', closeShop);
+$('nextday').addEventListener('click', nextDay);
+$('sndbtn').addEventListener('click', () => { state.soundOn = !state.soundOn; updateHUD(); });
+$('pausebtn').addEventListener('click', () => { state.paused = !state.paused; toast(state.paused ? 'Paused' : 'Resumed'); });
+$('startbtn').addEventListener('click', startGame);
+$('fishcd').addEventListener('click', () => enqueue({ kind: 'fish' }));
+$('saungcd').addEventListener('click', () => enqueue({ kind: 'saung' }));
+
+function startGame() {
+  if (state.started) return;
+  state.started = true;
+  $('title').classList.add('hidden');
+  seedQuests();
+  updateHUD();
+}
+
+// ---------- main loop ----------
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const rawDt = Math.min((now - last) / 1000, 0.25);
+  last = now;
+  const dt = state.started && !state.paused ? rawDt : 0;
+  // farmer movement (always animates, even on title so the scene feels alive)
+  const f = state.farmer;
+  if (state.restT <= 0) {
+    // head of the queue: walk to it, do it, move on
+    if (!f.moving && state.queue.length) {
+      const head = state.queue[0];
+      const t = queueTarget(head);
+      if (Math.hypot(f.x - t.x, f.z - t.z) < 0.6) {
+        state.queue.shift();
+        if (head.kind === 'plot') useToolOnPlot(head.plot, head.tool);
+        else if (head.kind === 'fish') fish();
+        else if (head.kind === 'saung') rest();
+      } else farmerTarget(t.x, t.z);
+    }
+    if (f.moving) {
+      const dx = f.tx - f.x, dz = f.tz - f.z, d = Math.hypot(dx, dz);
+      const sp = 4.2 * rawDt;
+      if (d <= sp) { f.x = f.tx; f.z = f.tz; f.moving = false; }
+      else {
+        f.x += (dx / d) * sp; f.z += (dz / d) * sp;
+        f.dir = Math.atan2(dx, dz);
+        f.walkPhase += rawDt * 11;
+      }
+    }
+  }
+  R.farmer.position.set(f.x, 0, f.z);
+  R.farmer.rotation.y = f.dir;
+  const bob = f.moving ? Math.abs(Math.sin(f.walkPhase)) * 0.09 : 0;
+  R.farmer.position.y = bob;
+
+  if (dt > 0) {
+    // cooldowns
+    if (state.fishCd > 0) state.fishCd -= dt;
+    if (state.saungCd > 0) state.saungCd -= dt;
+    if (state.restT > 0) {
+      state.restT -= dt;
+      R.farmer.position.y = 0.35; // sitting
+      if (state.restT <= 0) finishRest();
+    }
+    // day clock
+    state.dayT += dt / DAY_LEN;
+    if (state.dayT >= 1) { state.dayT = 1; endDay(); }
+    // rain
+    state.rainNext -= dt;
+    if (!state.raining && state.rainNext <= 0) {
+      state.raining = true; state.rainT = rand(10, 16);
+      R.setRain(true);
+      state.plots.forEach((p, i) => { if (p.tilled) { p.water = 1; refreshPlot(i); } });
+      toast('Rain! All tilled plots watered');
+    }
     if (state.raining) {
-      for (var r = 0; r < CFG.ROWS; r++) for (var c = 0; c < CFG.COLS; c++) {
-        if (plots[r][c].tilled) { plots[r][c].watered = true; R.updatePlot(r, c, plots[r][c]); }
-      }
-      toast('🌧️ Rain! All plots watered for free');
+      state.rainT -= dt;
+      state.plots.forEach((p) => { if (p.tilled) p.water = 1; });
+      if (state.rainT <= 0) { state.raining = false; R.setRain(false); state.rainNext = rand(35, 60); }
     }
-    R.setSeason(seasonName());
-  }
-
-  function endDay() {
-    state.over = true;
-    var s = state.stats;
-    el.summaryBody.innerHTML =
-      '<div class="sumRow"><span>Day ' + state.day + ' complete</span><b>' + seasonName() + '</b></div>' +
-      '<div class="sumRow"><span>🌾 Crops harvested</span><b>' + s.harvested + '</b></div>' +
-      '<div class="sumRow"><span>🪙 Coins earned today</span><b>' + s.earned + '</b></div>' +
-      '<div class="sumRow"><span>📜 Quests completed</span><b>' + s.quests + '</b></div>' +
-      '<div class="sumRow"><span>✨ Golden crops</span><b>' + s.golden + '</b></div>' +
-      '<div class="sumRow"><span>🐦 Crows shooed</span><b>' + s.crows + '</b></div>' +
-      '<div class="sumRow"><span>🐟 Fish caught</span><b>' + s.fish + '</b></div>' +
-      '<div class="sumRow"><span>🌱 Seeds planted</span><b>' + s.planted + '</b></div>' +
-      '<div class="sumRow total"><span>💰 Coins now</span><b>' + state.coins + '</b></div>';
-    el.summaryModal.classList.add('show');
-    if (state.coins > state.best.coins) {
-      state.best = { day: state.day, coins: state.coins };
-      try { localStorage.setItem('ga3d-best', JSON.stringify(state.best)); } catch (e) { /* ignore */ }
-    }
-    beep(660, 0.15, 'sine', 0.09); setTimeout(function () { beep(880, 0.2, 'sine', 0.09); }, 140);
-  }
-
-  function nextDay() {
-    el.summaryModal.classList.remove('show');
-    state.day++;
-    state.over = false;
-    state.stats.earned = 0;
-    startDay();
-    updateHUD();
-  }
-
-  // ---- growth ------------------------------------------------------------------------------
-  function grow(dt) {
-    var winter = seasonName() === 'Winter';
-    for (var r = 0; r < CFG.ROWS; r++) for (var c = 0; c < CFG.COLS; c++) {
-      var p = plots[r][c];
-      if (!p.crop || p.growth >= 1) continue;
-      if (!p.watered) continue;
-      var rate = dt / CFG.CROPS[p.crop].time;
-      if (winter) rate *= 0.5;
-      if (p.fert) rate *= 2;
-      p.growth = Math.min(1, p.growth + rate);
-      var stage = Math.min(3, Math.floor(p.growth * 4));
-      if (stage !== p.stage) { p.stage = stage; R.updatePlot(r, c, p); }
-    }
-  }
-
-  // ---- main loop -------------------------------------------------------------------------------
-  var lastT = 0;
-  function loop(t) {
-    requestAnimationFrame(loop);
-    var dt = Math.min(0.25, (t - lastT) / 1000 || 0.016);
-    lastT = t;
-    if (!state.started || state.paused || state.freeze) {
-      // Scene keeps animating behind the title / pause / frozen shot scenes.
-      R.tick(dt);
-      return;
-    }
-    if (!state.over) {
-      state.dayTimer -= dt;
-      if (state.dayTimer <= 0) { state.dayTimer = 0; updateHUD(); endDay(); }
-      // rain
-      if (state.rainTimer > 0) {
-        state.rainTimer -= dt;
-        if (state.rainTimer <= 0) { state.raining = false; R.setRaining(false); }
+    // growth (only while watered)
+    const seasonSlow = season() === 'Winter' ? 0.5 : 1;
+    state.plots.forEach((p, i) => {
+      if (p.crop && p.water > 0) {
+        p.water = Math.max(0, p.water - dt / 30);
+        const rate = (dt / CROPS[p.crop].grow) * seasonSlow * (p.fert ? 2 : 1);
+        const before = p.stage;
+        p.growth = Math.min(1, p.growth + rate);
+        p.stage = Math.min(3, Math.floor(p.growth * 4));
+        if (p.stage !== before) refreshPlot(i);
+        if (p.water <= 0) refreshPlot(i);
       }
-      // crow
-      if (!state.crow) {
-        state.crowTimer -= dt;
-        if (state.crowTimer <= 0) spawnCrow();
-      } else {
-        state.crow.t -= dt;
-        if (state.crow.t <= 0) crowEats();
-      }
-      // fishing cast
-      if (state.fishCasting > 0) {
-        state.fishCasting -= dt;
-        if (state.fishCasting <= 0) fishCaught();
-      }
-      if (state.fishCooldown > 0) state.fishCooldown -= dt;
-      if (state.restCooldown > 0) state.restCooldown -= dt;
-      // rest
-      if (state.resting > 0) {
-        state.resting -= dt;
-        if (state.resting <= 0) restDone();
-      }
-      // sprinklers
-      if (state.upgrades.sprinkler) {
-        state.sprinklerTimer -= dt;
-        if (state.sprinklerTimer <= 0) {
-          state.sprinklerTimer = 6;
-          state.sprayTimer = 1.2;
-          R.sprinklerSpray(true);
-          [[-6.2, -4.2], [6.2, 4.2]].forEach(function (sp) {
-            for (var r = 0; r < CFG.ROWS; r++) for (var c = 0; c < CFG.COLS; c++) {
-              var w = R.plotWorld(r, c);
-              var d = Math.sqrt((w.x - sp[0]) * (w.x - sp[0]) + (w.z - sp[1]) * (w.z - sp[1]));
-              if (d < 3.6 && plots[r][c].tilled && !plots[r][c].watered) { plots[r][c].watered = true; R.updatePlot(r, c, plots[r][c]); }
-            }
-          });
+    });
+    // sprinkler
+    if (state.owned.sprinkler) {
+      state._sprT = (state._sprT || 0) - dt;
+      if (state._sprT <= 0) {
+        state._sprT = 4;
+        const dry = state.plots.map((p, i) => (p.tilled && p.water <= 0 ? i : -1)).filter((i) => i >= 0);
+        if (dry.length) {
+          const j = dry[Math.floor(rng() * dry.length)];
+          state.plots[j].water = 1;
+          refreshPlot(j);
         }
       }
-      if (state.sprayTimer > 0) {
-        state.sprayTimer -= dt;
-        if (state.sprayTimer <= 0) R.sprinklerSpray(false);
+    }
+    // crow
+    state.crowNext -= dt;
+    if (!state.crow.active && state.crowNext <= 0 && state.crow.flying <= 0) spawnCrow();
+    if (state.crow.active) {
+      state.crow.timer -= dt;
+      const c = state.crow;
+      if (c.flying === 0) {
+        // fly in
+        const t = Math.min(1, (CROW_TIME - c.timer) / 1.2);
+        R.crow.position.set(c.from.x + (c.to.x - c.from.x) * t, 6 - 4.9 * t, c.from.z + (c.to.z - c.from.z) * t);
+        if (t >= 1) c.flying = 0.5; // perched
+      } else if (c.flying === 0.5) {
+        R.crow.position.set(c.to.x, 1.1 + Math.sin(now / 300) * 0.05, c.to.z);
+        if (c.timer <= 0) crowEats();
       }
-      grow(dt);
-      farmerStep(dt);
-      R.setTimeOfDay(1 - state.dayTimer / CFG.DAY_SECONDS);
+    } else if (state.crow.flying === 1) {
+      R.crow.position.x += dt * 8;
+      R.crow.position.y += dt * 4;
+      if (R.crow.position.x > 14) { R.crow.visible = false; state.crow.flying = 0; }
     }
-    R.tick(dt);
-    updateHUD();
+    // crow marker
+    const mk = $('crow-marker');
+    if (state.crow.active && R.crow.visible) {
+      const cp = R.crow.position.clone(); cp.y += 0.8;
+      const sp = R.screenPos(cp);
+      mk.style.display = 'block';
+      mk.style.left = (sp.x - 14) + 'px';
+      mk.style.top = (sp.y - 14) + 'px';
+    } else mk.style.display = 'none';
+    // HUD clock throttle
+    state._hudT = (state._hudT || 0) - dt;
+    if (state._hudT <= 0) { state._hudT = 0.5; updateHUD(); }
   }
+  R.setDayNight(state.dayT, state.raining);
+  R.update(rawDt, state);
+}
+requestAnimationFrame(frame);
 
-  // ---- shot scenes -------------------------------------------------------------------------------
-  function presetPlot(r, c, crop, growth, golden) {
-    var p = plots[r][c];
-    p.tilled = true; p.crop = crop; p.growth = growth; p.stage = Math.min(3, Math.floor(growth * 4));
-    p.watered = growth < 1; p.golden = !!golden;
-    R.updatePlot(r, c, p);
-  }
-
-  function applyShot() {
-    state.started = true;
-    state.freeze = true;
-    el.titleScreen.classList.add('hidden');
-    state.day = 3;
-    state.coins = 248;
-    state.water = 12;
-    state.upgrades.sprinkler = true;
-    state.quests = [
-      { kind: 'harvest', target: 6, text: 'Harvest 6 crops', reward: 30, progress: 4 },
-      { kind: 'golden', target: 1, text: 'Harvest a Golden crop', reward: 60, progress: 0 },
-      { kind: 'crow', target: 1, text: 'Shoo a crow away', reward: 40, progress: 0 },
-    ];
-    presetPlot(0, 0, 'wheat', 0.3, false);
-    presetPlot(0, 1, 'wheat', 0.55, false);
-    presetPlot(0, 2, 'tomato', 0.6, false);
-    presetPlot(0, 3, 'wheat', 1, true);
-    presetPlot(0, 4, 'berry', 0.6, false);
-    presetPlot(0, 5, 'pumpkin', 1, false);
-    presetPlot(1, 0, 'wheat', 0.3, false);
-    presetPlot(1, 2, 'wheat', 0.5, false);
-    presetPlot(1, 3, 'tomato', 0.7, false);
-    presetPlot(1, 5, 'berry', 0.6, false);
-    presetPlot(2, 1, 'pumpkin', 1, false);
-    presetPlot(2, 2, 'wheat', 0.35, false);
-    presetPlot(2, 3, 'wheat', 0.5, false);
-    presetPlot(2, 4, 'tomato', 1, false);
-    presetPlot(2, 5, 'tomato', 0.7, false);
-    presetPlot(3, 1, 'berry', 0.6, false);
-    presetPlot(3, 2, 'pumpkin', 1, false);
-    presetPlot(3, 4, 'wheat', 0.3, false);
-    plots[1][1].tilled = true; R.updatePlot(1, 1, plots[1][1]);
-    plots[1][4].tilled = true; R.updatePlot(1, 4, plots[1][4]);
-    plots[2][0].tilled = true; R.updatePlot(2, 0, plots[2][0]);
-    plots[3][0].tilled = true; R.updatePlot(3, 0, plots[3][0]);
-    plots[3][3].tilled = true; R.updatePlot(3, 3, plots[3][3]);
-    plots[3][5].tilled = true; R.updatePlot(3, 5, plots[3][5]);
-    R.setSeason('Spring');
-    R.setTimeOfDay(0.35);
-    farmer.x = 1; farmer.z = 2.5;
-    R.setFarmer(1, 2.5, false);
-    if (SHOT === 'crow') {
-      state.crow = { r: 2, c: 4, t: 12 };
-      R.spawnCrow(2, 4);
-    } else if (SHOT === 'shop') {
-      openShop();
-    } else if (SHOT === 'summary') {
-      state.stats = { harvested: 9, earned: 214, quests: 2, golden: 1, crows: 1, fish: 1, planted: 12, watered: 14, tilled: 18, wheatBonus: 4 };
-      state.coins = 462;
-      endDay();
-      state.freeze = true;
+// ---------- screenshot scenes ----------
+function setupScene() {
+  if (!SHOT) return;
+  startGame();
+  // a lively mid-morning farm: crops at mixed stages, one golden wheat
+  const layout = [
+    ['wheat', 0.95, true], ['carrot', 0.7, false], ['tomato', 0.9, false], ['wheat', 0.55, false], ['berry', 0.8, false], ['pumpkin', 0.35, false],
+    ['wheat', 0.4, false], ['carrot', 0.95, false], ['tomato', 0.6, false], ['berry', 0.95, false], ['pumpkin', 0.9, false], ['wheat', 0.75, false],
+    [null, 0, false], ['wheat', 0.95, false], ['tomato', 0.3, false], ['berry', 0.5, false], ['pumpkin', 0.65, false], ['carrot', 0.2, false],
+    ['wheat', 0.2, false], ['carrot', 0.5, false], [null, 0, false], ['wheat', 0.9, false], ['tomato', 0.85, false], ['berry', 0.15, false],
+  ];
+  layout.forEach(([key, growth, golden], i) => {
+    const p = state.plots[i];
+    p.tilled = true;
+    if (key) {
+      p.crop = key; p.growth = growth; p.stage = Math.min(3, Math.floor(growth * 4)); p.golden = golden;
+      p.water = growth < 1 ? 1 : 0;
     }
-    updateHUD();
+    refreshPlot(i);
+  });
+  state.day = 3;
+  state.dayT = 0.32;
+  state.coins = 248;
+  state.water = 12;
+  state.stats.harvested = 0;
+  state.best = 292;
+  state.quests = [
+    { id: 'harvest6', text: 'Harvest 6 crops', goal: 6, reward: 30, kind: 'harvest', progress: 4, done: false },
+    { id: 'golden1', text: 'Harvest a Golden crop', goal: 1, reward: 60, kind: 'golden', progress: 0, done: false },
+    { id: 'crow1', text: 'Shoo a crow away', goal: 1, reward: 40, kind: 'crow', progress: 0, done: false },
+  ];
+  state.farmer.x = 0.4; state.farmer.z = 1.2; state.farmer.tx = 0.4; state.farmer.tz = 1.2;
+  if (SHOT === 'crow') {
+    const ripe = state.plots.findIndex((p) => p.crop === 'tomato' && p.stage === 3);
+    const plot = ripe >= 0 ? ripe : 2;
+    const pos = plotXY(plot);
+    state.crow = { active: true, plot, timer: 8, flying: 0.5, from: { x: 0, y: 1.1, z: 0 }, to: { x: pos.x, y: 1.1, z: pos.z } };
+    R.crow.visible = true;
+    R.crow.position.set(pos.x, 1.1, pos.z);
+  } else if (SHOT === 'shop') {
+    state.owned.sprinkler = true;
+    R.setSprinklers(true);
+    openShop();
+  } else if (SHOT === 'summary') {
+    state.dayStats = { harvested: 9, earned: 214, golden: 1, crows: 1, fish: 1, planted: 6, quests: 2 };
+    endDay();
   }
+  updateHUD();
+}
+setupScene();
+if (AUTO && !SHOT) startGame();
+updateHUD();
 
-  // ---- start / input -------------------------------------------------------------------------------
-  function start() {
-    state.started = true;
-    el.titleScreen.classList.add('hidden');
-    state.quests = dealQuests(3);
-    startDay();
-    updateHUD();
-    requestAnimationFrame(loop);
-  }
-
-  function bindInput() {
-    var wrap = document.getElementById('gameWrap');
-    wrap.addEventListener('click', function (e) {
-      if (e.target.closest('button') || e.target.closest('.modal') || e.target.closest('#titleScreen')) return;
-      onCanvasClick(e.clientX, e.clientY);
-    });
-    el.toolRow.addEventListener('click', function (e) {
-      var b = e.target.closest('button');
-      if (!b) return;
-      if (b.dataset.tool) selectTool(b.dataset.tool);
-      else if (b.dataset.act === 'shop') openShop();
-      else if (b.dataset.act === 'well') refillWell();
-    });
-    el.startBtn.addEventListener('click', start);
-    el.shopClose.addEventListener('click', closeShop);
-    el.nextDayBtn.addEventListener('click', nextDay);
-    el.shopSeeds.addEventListener('click', function (e) {
-      var b = e.target.closest('button[data-seed]');
-      if (b) buySeed(b.dataset.seed);
-    });
-    el.shopUpgrades.addEventListener('click', function (e) {
-      var b = e.target.closest('button[data-upg]');
-      if (b) buyUpgrade(b.dataset.upg);
-    });
-    el.pauseBtn.addEventListener('click', function () {
-      state.paused = !state.paused;
-      el.pauseBtn.textContent = state.paused ? '▶' : '⏸';
-      toast(state.paused ? 'Paused' : 'Resumed');
-    });
-    el.soundBtn.addEventListener('click', function () {
-      state.sound = !state.sound;
-      el.soundBtn.textContent = state.sound ? '🔊' : '🔇';
-    });
-    document.addEventListener('keydown', function (e) {
-      if (!state.started) return;
-      var k = e.key.toLowerCase();
-      if (TOOL_KEYS[e.key]) { selectTool(TOOL_KEYS[e.key]); return; }
-      if (k === 'b') { openShop(); return; }
-      if (k === 'n') { if (!state.over) { state.dayTimer = 0.01; } return; }
-      if (k === 'p') { state.paused = !state.paused; return; }
-      if (k === 'm') { state.sound = !state.sound; el.soundBtn.textContent = state.sound ? '🔊' : '🔇'; return; }
-      if (k === 'f') { if (selected) applyFertilizer(selected.r, selected.c); return; }
-      // WASD moves the farmer
-      var step = 1.0;
-      var nx = farmer.x, nz = farmer.z;
-      if (k === 'w') nz -= step;
-      else if (k === 's') nz += step;
-      else if (k === 'a') nx -= step;
-      else if (k === 'd') nx += step;
-      else if (e.key === ' ') {
-        e.preventDefault();
-        if (selected) applyTool(selected.r, selected.c, state.tool);
-        return;
-      } else return;
-      nx = Math.max(-11, Math.min(11, nx));
-      nz = Math.max(-8, Math.min(9, nz));
-      farmerGoTo(nx, nz, null);
-    });
-  }
-
-  // ---- boot -------------------------------------------------------------------------------------------
-  function boot() {
-    R.init(document.getElementById('gameWrap'));
-    R.setSeason('Spring');
-    R.setTimeOfDay(0.15);
-    bindInput();
-    if (SHOT) {
-      applyShot();
-      requestAnimationFrame(loop);
-    } else {
-      el.titleBest.textContent = state.best.coins ? ('Best: Day ' + state.best.day + ' · ' + state.best.coins + ' coins') : '';
-      updateHUD();
-      requestAnimationFrame(loop);
-    }
-  }
-
-  // ---- playtest hooks -----------------------------------------------------------------------------------
-  window.GAME = {
-    version: '3d-v5',
-    state: state,
-    plots: plots,
-    farmer: farmer,
-    selectTool: selectTool,
-    applyTool: applyTool,
-    applyFertilizer: applyFertilizer,
-    clickAt: onCanvasClick,
-    start: start,
-    nextDay: nextDay,
-    buySeed: buySeed,
-    buyUpgrade: buyUpgrade,
-    castLine: castLine,
-    goRest: goRest,
-    refillWell: refillWell,
-    spawnCrow: spawnCrow,
-    shooCrow: shooCrow,
-    openShop: openShop,
-    closeShop: closeShop,
-    getState: function () {
-      return {
-        coins: state.coins, water: state.water, day: state.day, season: seasonName(),
-        tool: state.tool, quests: state.quests.map(function (q) { return { text: q.text, progress: q.progress, target: q.target }; }),
-        stats: Object.assign({}, state.stats), crow: state.crow ? { r: state.crow.r, c: state.crow.c, t: Math.round(state.crow.t) } : null,
-        fishCooldown: Math.round(state.fishCooldown), restCooldown: Math.round(state.restCooldown),
-        upgrades: Object.keys(state.upgrades), fertUses: state.fertUses,
-        started: state.started, over: state.over,
-      };
-    },
-  };
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
-})();
+// debug hooks for the playtest driver
+window.GA.plotScreenPos = (i) => { const p = plotXY(i); return R.screenXYZ(p.x, 0.4, p.z); };
+window.GA.pondPos = () => R.screenXYZ(-6.6, 0.3, 2.8);
+window.GA.saungPos = () => R.screenXYZ(-6.6, 1.0, -3.2);
+window.GA.wellPos = () => R.screenXYZ(6.9, 1.0, 2.5);
+window.GA.crowPos = () => R.screenXYZ(R.crow.position.x, R.crow.position.y + 0.4, R.crow.position.z);
+window.GA.start = startGame;

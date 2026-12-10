@@ -67,7 +67,11 @@ export const UPGRADES = {
   },
   goldenHoe: {
     name: "Golden Hoe", cost: 120,
-    desc: "Tilling is instant, and the hoe never gets tired.",
+    desc: "Every plot you hoe is tilled AND watered — plant right away.",
+  },
+  bigCan: {
+    name: "Big Watering Can", cost: 100,
+    desc: "Holds 20 water instead of 12. Fewer trips to the well.",
   },
   fertilizer: {
     name: "Fertilizer ×5", cost: 60,
@@ -89,6 +93,9 @@ export const QUESTS = [
   { id: "golden1", text: "Harvest a Golden crop", target: 1, reward: 60, kind: "golden" },
   { id: "water20", text: "Water 20 plots", target: 20, reward: 25, kind: "water" },
   { id: "earn400", text: "Earn 400 coins", target: 400, reward: 70, kind: "earn" },
+  { id: "crow1", text: "Shoo a crow away", target: 1, reward: 30, kind: "crow" },
+  { id: "upgrade1", text: "Buy a shop upgrade", target: 1, reward: 40, kind: "upgrade" },
+  { id: "golden2", text: "Harvest 2 Golden crops", target: 2, reward: 80, kind: "golden" },
 ];
 
 export const START_COINS = 60;

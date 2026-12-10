@@ -64,12 +64,15 @@ const game = {
   crow: null,
   crowTimer: CROW_EVERY_SECONDS[0] + rng() * (CROW_EVERY_SECONDS[1] - CROW_EVERY_SECONDS[0]),
   quests: [],
-  counters: { harvest: 0, plant: 0, earn: 0, water: 0, golden: 0, pumpkin: 0 },
-  upgrades: { sprinkler: false, goldenHoe: false, basket: false },
+  counters: { harvest: 0, plant: 0, earn: 0, water: 0, golden: 0, pumpkin: 0, crow: 0 },
+  upgrades: { sprinkler: false, goldenHoe: false, basket: false, bigCan: false },
   fertilizerLeft: 0,
   earnedToday: 0,
   harvestedToday: 0,
   plantedToday: 0,
+  questsDoneToday: 0,
+  crowsToday: 0,
+  goldenToday: 0,
   muted: true, // v1: sound off by default (synth blips exist, toggle SOUND to enable)
   best: { coins: 0, day: 0 },
   shopOpen: false,
@@ -183,6 +186,7 @@ function questProgress(kind, n = 1) {
       q.done = true;
       game.coins += q.reward;
       game.counters.earn += q.reward;
+      game.questsDoneToday += 1;
       toast(`Quest complete: ${q.text}  +${q.reward} coins!`);
       sfx.quest();
       floatText(game.farmer.x, game.farmer.y - 40, `+${q.reward}`, "#7CFC00");
@@ -206,6 +210,10 @@ function doAction(col, row) {
   if (tool === "hoe") {
     if (plot.tilled) { toast("Already tilled.", false); sfx.error(); return false; }
     plot.tilled = true;
+    if (game.upgrades.goldenHoe) {
+      plot.watered = true; // Golden Hoe tills AND waters in one swing.
+      burst(c.x, c.y, "drop", 6);
+    }
     burst(c.x, c.y + 10, "leaf", 6, "#8a5a33");
     sfx.till();
     return true;
@@ -238,7 +246,7 @@ function doAction(col, row) {
     plot.age = 0;
     plot.stage = 0;
     plot.pop = 1;
-    plot.golden = false; // v1: no random golden crops (shot setups may still set one)
+    plot.golden = rng() < GOLDEN_CHANCE; // rare golden seed: worth 5x
     plot.fertilized = game.fertilizerLeft > 0;
     if (plot.fertilized) game.fertilizerLeft -= 1;
     game.counters.plant += 1;
@@ -263,12 +271,16 @@ function harvestPlot(col, row) {
   game.harvested[plot.crop] += 1;
   game.harvestedToday += 1;
   game.counters.harvest += 1;
-  if (plot.golden) { game.counters.golden += 1; questProgress("golden"); }
+  if (plot.golden) { game.counters.golden += 1; game.goldenToday += 1; questProgress("golden"); }
   if (plot.crop === "pumpkin") questProgress("pumpkin");
   questProgress("harvest");
   questProgress("earn", price);
   burst(c.x, c.y, "leaf", 12, CROPS[plot.crop].color);
   burst(c.x, c.y - 8, "spark", 6);
+  if (plot.golden) {
+    burst(c.x, c.y, "coin", 10, "#ffd23f");
+    burst(c.x, c.y - 10, "spark", 10);
+  }
   floatText(c.x, c.y - 24, `+${price}`, plot.golden ? "#ffd23f" : "#fff");
   plot.crop = null;
   plot.watered = false;
@@ -291,7 +303,11 @@ function refillCan() {
 // Day cycle
 // ---------------------------------------------------------------------------
 function endDay() {
-  const summary = { day: game.day, harvested: game.harvestedToday, earned: game.earnedToday };
+  const summary = {
+    day: game.day, harvested: game.harvestedToday, earned: game.earnedToday,
+    quests: game.questsDoneToday, golden: game.goldenToday, crows: game.crowsToday,
+    planted: game.plantedToday, coins: game.coins,
+  };
   game.day += 1;
   game.season = seasonFor(game.day);
   game.weather = rollWeather();
@@ -300,6 +316,9 @@ function endDay() {
   game.earnedToday = 0;
   game.harvestedToday = 0;
   game.plantedToday = 0;
+  game.questsDoneToday = 0;
+  game.crowsToday = 0;
+  game.goldenToday = 0;
   // Overnight: watered crops grow a little, then the soil dries.
   for (const row of game.plots) {
     for (const plot of row) {
@@ -318,11 +337,23 @@ function endDay() {
   questProgress("day");
   saveBest();
   game.screen = "dayend";
+  const seasonTip = {
+    Spring: "Wheat and Berry pay double in Spring — plant them early!",
+    Summer: "Tomatoes love the Summer sun — double pay all week!",
+    Autumn: "Pumpkins pay double in Autumn — the big payout season.",
+    Winter: "Winter growth is slow — Carrots pay double, and rain is rare.",
+  }[game.season];
   $("day-title").textContent = `Day ${summary.day} complete!`;
   $("day-stats").innerHTML =
-    `Harvested <b>${summary.harvested}</b> crops · earned <b>${summary.earned}</b> coins<br>` +
-    `Tomorrow: <b>Day ${game.day} · ${game.season} · ${game.weather}</b>` +
-    (game.weather === "Rainy" ? "<br>Rain will water everything!" : "");
+    `🌾 Harvested <b>${summary.harvested}</b> crops · planted <b>${summary.planted}</b> seeds<br>` +
+    `🪙 Earned <b>${summary.earned}</b> coins · purse now <b>${summary.coins}</b> coins<br>` +
+    `📜 Quests finished <b>${summary.quests}</b>` +
+    (summary.golden ? ` · ✨ Golden crops <b>${summary.golden}</b>` : "") +
+    (summary.crows ? ` · 🐦 Crows shooed <b>${summary.crows}</b>` : "") + "<br>" +
+    `Tomorrow: <b>Day ${game.day} · ${game.season} · ${game.weather}</b><br>` +
+    `<span class="day-tip">💡 ${seasonTip}</span>` +
+    (game.weather === "Rainy" ? "<br>🌧 Rain will water everything!" : "") +
+    (game.best.day > 0 ? `<br><span class="day-best">Best so far: Day ${game.best.day} · ${game.best.coins} coins</span>` : "");
   $("overlay-day").style.display = "flex";
   sfx.day();
 }
@@ -371,6 +402,9 @@ function shooCrow() {
   const c = game.crow;
   if (!c) return;
   game.coins += 2;
+  game.counters.crow += 1;
+  game.crowsToday += 1;
+  questProgress("crow");
   floatText(c.x, c.y - 20, "+2", "#fff");
   burst(c.x, c.y, "leaf", 8, "#33363e");
   toast("Shooed! +2 coins.");
@@ -439,7 +473,45 @@ function buildShop() {
       buildShop();
     });
   });
-  // v1: simple seed shop only — no upgrades in this version.
+  // Upgrades: lasting boosts. Each one visibly changes how the farm plays.
+  const upEl = $("shop-upgrades");
+  upEl.innerHTML = "";
+  const owned = (id) => (id === "fertilizer" ? game.fertilizerLeft > 0 : !!game.upgrades[id]);
+  for (const id of Object.keys(UPGRADES)) {
+    const u = UPGRADES[id];
+    const isOwned = owned(id);
+    const row = document.createElement("div");
+    row.className = "shop-row upg-row";
+    const stateLabel = id === "fertilizer"
+      ? (isOwned ? `active (${game.fertilizerLeft} left)` : "")
+      : (isOwned ? "OWNED ✓" : "");
+    const btnLabel = (isOwned && id !== "fertilizer") ? "✓ Owned"
+      : `${id === "fertilizer" && isOwned ? "Top up · " : "Buy · "}${u.cost}c`;
+    row.innerHTML =
+      `<span class="shop-name">${u.name} <span class="shop-desc">${u.desc}</span></span>` +
+      `<span class="shop-own">${stateLabel}</span>` +
+      `<button class="shop-buy" data-upgrade="${id}" ${isOwned && id !== "fertilizer" ? "disabled" : ""}>` +
+      `${btnLabel}</button>`;
+    upEl.appendChild(row);
+  }
+  upEl.querySelectorAll(".shop-buy").forEach((b) => {
+    b.addEventListener("click", () => buyUpgrade(b.dataset.upgrade));
+  });
+}
+function buyUpgrade(id) {
+  const u = UPGRADES[id];
+  if (!u) return false;
+  if (id !== "fertilizer" && game.upgrades[id]) { toast(`${u.name} is already yours!`, false); return false; }
+  if (game.coins < u.cost) { toast("Not enough coins!", false); sfx.error(); return false; }
+  game.coins -= u.cost;
+  if (id === "fertilizer") game.fertilizerLeft += 5;
+  else if (id === "bigCan") { game.upgrades.bigCan = true; game.canMax = 20; game.canLeft = 20; }
+  else game.upgrades[id] = true;
+  questProgress("upgrade");
+  toast(`Upgrade bought: ${u.name}!`);
+  sfx.quest();
+  buildShop();
+  return true;
 }
 function setShop(open) {
   game.shopOpen = open;
@@ -562,8 +634,9 @@ function startGame() {
   $("overlay-title").style.display = "none";
   game.screen = "playing";
   game.dayTime = 0;
-  // v1: no quests — the loop is till/plant/water/harvest + shop.
+  pickQuests();
   toast("Welcome to Golden Acres! Till a plot with the hoe (1).");
+  setTimeout(() => toast("📜 Quests pay coins — check the quest board below the field!"), 3200);
 }
 
 function resetForShots() {
@@ -582,11 +655,16 @@ function resetForShots() {
   game.particles = [];
   game.crow = null;
   game.quests = [];
-  game.counters = { harvest: 0, plant: 0, earn: 0, water: 0, golden: 0, pumpkin: 0 };
-  game.upgrades = { sprinkler: false, goldenHoe: false, basket: false };
+  game.counters = { harvest: 0, plant: 0, earn: 0, water: 0, golden: 0, pumpkin: 0, crow: 0 };
+  game.upgrades = { sprinkler: false, goldenHoe: false, basket: false, bigCan: false };
   game.fertilizerLeft = 0;
+  game.canMax = CAN_CAPACITY;
   game.earnedToday = 0;
   game.harvestedToday = 0;
+  game.plantedToday = 0;
+  game.questsDoneToday = 0;
+  game.crowsToday = 0;
+  game.goldenToday = 0;
   game.shopOpen = false;
   setShop(false);
   $("overlay-day").style.display = "none";
@@ -644,6 +722,41 @@ function setupFarm(shot) {
   game.farmer.col = 2; game.farmer.row = 2;
   game.tool = "water";
   selectTool("water");
+  // v2: quests on the board, a golden pumpkin sparkling, sprinkler owned.
+  game.quests = [
+    { id: "harvest6", text: "Harvest 6 crops", target: 6, reward: 30, kind: "harvest", progress: 4, done: false },
+    { id: "golden1", text: "Harvest a Golden crop", target: 1, reward: 60, kind: "golden", progress: 0, done: false },
+    { id: "crow1", text: "Shoo a crow away", target: 1, reward: 30, kind: "crow", progress: 0, done: false },
+  ];
+  game.upgrades.sprinkler = true;
+  if (shot === "crow") {
+    // Crow event: a crow perched over a ripe tomato, "!" bubble up, farmer close by.
+    const cc = plotCenter(0, 2);
+    game.crow = { col: 0, row: 2, x: cc.x, y: cc.y - 30, until: 9 };
+    game.farmer.x = cc.x + 138; game.farmer.y = cc.y; game.farmer.tx = cc.x + 138; game.farmer.ty = cc.y;
+    game.farmer.col = 1; game.farmer.row = 2;
+    game.tool = "hoe";
+    selectTool("hoe");
+  }
+  if (shot === "shop") {
+    game.coins = 420;
+    game.upgrades.bigCan = true;
+    game.canMax = 20;
+    game.canLeft = 20;
+    setShop(true);
+  }
+  if (shot === "summary") {
+    // Rich day-end summary: a good day's numbers on the board.
+    game.earnedToday = 214;
+    game.harvestedToday = 9;
+    game.plantedToday = 6;
+    game.questsDoneToday = 2;
+    game.goldenToday = 1;
+    game.crowsToday = 1;
+    game.coins = 462;
+    endDay();
+    return;
+  }
   if (shot === "harvest") {
     // Harvest moment: farmer on a mature golden pumpkin, coins flying.
     game.tool = "harvest";
@@ -707,7 +820,7 @@ function applyShot() {
 const els = {
   coins: $("hud-coins"), day: $("hud-day"), season: $("hud-season"),
   clock: $("hud-clock"), can: $("hud-can"), dayFill: $("day-fill"),
-  quest: $("quest-text"),
+  questList: $("quest-list"),
   seeds: {}, harvest: {},
 };
 for (const id of CROP_IDS) {
@@ -743,7 +856,9 @@ function tick(now) {
         if (plot.pop > 0) plot.pop = Math.max(0, plot.pop - dt * 2.2);
       }
     }
-    // v1: crow event cut — the field stays peaceful.
+    // The crow drops by every minute or so — click it before it eats a crop.
+    maybeSpawnCrow(dt);
+    updateCrow(dt);
     updateFarmer(dt);
     if (game.actionCooldown > 0) game.actionCooldown -= dt;
   }
@@ -776,20 +891,22 @@ function tick(now) {
 window.__goldenAcres = {
   game,
   state() {
-    let mature = 0, planted = 0, tilled = 0;
+    let mature = 0, planted = 0, tilled = 0, goldenPlots = 0;
     for (const row of game.plots) for (const p of row) {
       if (p.tilled) tilled++;
-      if (p.crop) { planted++; if (p.stage === 3) mature++; }
+      if (p.crop) { planted++; if (p.stage === 3) mature++; if (p.golden) goldenPlots++; }
     }
     return {
       screen: game.screen, coins: game.coins, day: game.day,
       season: game.season, weather: game.weather,
       dayProgress: game.dayProgress, tool: game.tool,
-      canLeft: game.canLeft, seeds: { ...game.seeds },
-      harvested: { ...game.harvested }, tilled, planted, mature,
+      canLeft: game.canLeft, canMax: game.canMax, seeds: { ...game.seeds },
+      harvested: { ...game.harvested }, tilled, planted, mature, goldenPlots,
       crow: !!game.crow, shopOpen: game.shopOpen,
       quests: game.quests.map((q) => ({ text: q.text, progress: q.progress, target: q.target, done: q.done })),
-      upgrades: { ...game.upgrades },
+      upgrades: { ...game.upgrades }, fertilizerLeft: game.fertilizerLeft,
+      counters: { ...game.counters },
+      questsDoneToday: game.questsDoneToday, crowsToday: game.crowsToday, goldenToday: game.goldenToday,
     };
   },
   start: startGame,
@@ -808,6 +925,13 @@ window.__goldenAcres = {
   endDay,
   continueDay,
   setShop,
+  buyUpgrade,
   setupFarm,
   resetForShots,
+  spawnCrow(col, row) {
+    const c = plotCenter(col, row);
+    game.crow = { col, row, x: c.x, y: c.y - 30, until: CROW_EAT_SECONDS };
+    return true;
+  },
+  setQuests(list) { game.quests = list.map((q) => ({ ...q, progress: 0, done: false })); },
 };

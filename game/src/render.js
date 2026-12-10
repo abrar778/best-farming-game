@@ -95,9 +95,30 @@ function drawSky(ctx, game, t) {
     }
     ctx.stroke();
   }
+
+  // Stars + moon as night falls (dayProgress > 0.65).
+  if (p > 0.65) {
+    const night = (p - 0.65) / 0.35;
+    ctx.save();
+    ctx.globalAlpha = night * 0.9;
+    ctx.fillStyle = "#fff";
+    for (let i = 0; i < 24; i++) {
+      const sx = (i * 167 + 53) % W, sy = 8 + ((i * 89 + 31) % 72);
+      const tw = 0.6 + 0.4 * Math.sin(t * 2 + i * 1.7);
+      ctx.globalAlpha = night * 0.9 * tw;
+      ctx.beginPath(); ctx.arc(sx, sy, 1.8, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = night;
+    ctx.fillStyle = "#f4f1de";
+    ctx.beginPath(); ctx.arc(800, 42, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(200,200,180,0.5)";
+    ctx.beginPath(); ctx.arc(794, 38, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(806, 48, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
 }
 
-function drawField(ctx, game) {
+function drawField(ctx, game, t) {
   const pal = PALETTES[game.season];
   // Grass base.
   ctx.fillStyle = pal.grass;
@@ -128,6 +149,20 @@ function drawField(ctx, game) {
     ctx.fillRect(fx - 1, fy, 2, 14);
     ctx.fillStyle = flowers[i % 3];
     ctx.beginPath(); ctx.arc(fx, fy - 2, 5, 0, Math.PI * 2); ctx.fill();
+  }
+  // Sprinkler posts (upgrade): brass heads that spray arcs over the field.
+  if (game.upgrades && game.upgrades.sprinkler) {
+    for (const sx of [26, 874]) {
+      ctx.fillStyle = "#c9a227";
+      ctx.fillRect(sx - 4, 122, 8, 16);
+      ctx.beginPath(); ctx.arc(sx, 120, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "rgba(140,200,255,0.7)";
+      for (let i = 0; i < 4; i++) {
+        const a = -Math.PI / 2 + (i - 1.5) * 0.35 + Math.sin(t * 1.5 + sx) * 0.08;
+        const dx = sx + Math.cos(a) * 26, dy = 118 + Math.sin(a) * 26;
+        ctx.beginPath(); ctx.arc(dx, dy, 2.2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
   }
 }
 
@@ -182,12 +217,23 @@ function drawPlot(ctx, game, plot, col, row, t) {
   if (plot.crop) {
     const stage = plot.stage;
     const pop = plot.pop || 0; // ease-out pop on stage change, 0..1
-    const s = 0.95 + 0.05 * pop;
+    // Continuous growth: the crop visibly swells as it ages within its stage.
+    const growFrac = Math.max(0, Math.min(1, plot.age / CROPS[plot.crop].grow));
+    const s = 0.88 + 0.12 * growFrac + 0.06 * pop;
     ctx.save();
     ctx.translate(cx, cy + 18);
     ctx.scale(s, s);
     drawCrop(ctx, plot.crop, stage, plot.golden, t);
     ctx.restore();
+    if (plot.golden && stage < 3) {
+      // Golden crops sparkle at every stage, not just when ripe.
+      ctx.fillStyle = "#ffd23f";
+      for (let i = 0; i < 2; i++) {
+        const a = t * 2 + i * 3.1;
+        const sx = cx + Math.cos(a) * 30, sy = cy - 14 + Math.sin(a) * 18;
+        ctx.beginPath(); ctx.arc(sx, sy, 2, 0, Math.PI * 2); ctx.fill();
+      }
+    }
     if (stage === 3) {
       // Mature: soft glow ring + sparkle so it is easy to spot.
       ctx.save();
@@ -437,6 +483,11 @@ function drawParticles(ctx, game) {
       ctx.lineWidth = 3;
       ctx.strokeText(p.text, p.x, p.y);
       ctx.fillText(p.text, p.x, p.y);
+    } else if (p.kind === "coin") {
+      ctx.fillStyle = "#ffd23f";
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size + 1.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#b8860b";
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size * 0.45, 0, Math.PI * 2); ctx.fill();
     } else if (p.kind === "drop") {
       ctx.fillStyle = "#7fb2f0";
       ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
@@ -453,7 +504,7 @@ function drawParticles(ctx, game) {
 
 export function draw(ctx, game, t) {
   drawSky(ctx, game, t);
-  drawField(ctx, game);
+  drawField(ctx, game, t);
   for (let row = 0; row < game.plots.length; row++) {
     for (let col = 0; col < game.plots[row].length; col++) {
       drawPlot(ctx, game, game.plots[row][col], col, row, t);
@@ -466,11 +517,12 @@ export function draw(ctx, game, t) {
   // Dusk vignette late in the day.
   const p = game.dayProgress;
   if (p > 0.8) {
-    ctx.fillStyle = `rgba(40,20,80,${(p - 0.8) * 0.9})`;
+    ctx.fillStyle = `rgba(40,20,80,${(p - 0.8) * 1.1})`;
     ctx.fillRect(0, 0, W, H);
   }
 }
 
+let lastQuestSig = "";
 // DOM HUD: called when state changes (cheap — only writes changed text).
 export function renderHud(game, els) {
   els.coins.textContent = game.coins.toLocaleString("en-US");
@@ -486,5 +538,18 @@ export function renderHud(game, els) {
     els.seeds[id].textContent = game.seeds[id];
     els.harvest[id].textContent = game.harvested[id];
   }
-  els.quest = null; // v1: no quest line in the HUD.
+  // Quest board: rebuild only when the quest state changes.
+  if (els.questList) {
+    const sig = game.quests.map((q) => `${q.id}:${Math.floor(q.progress)}/${q.target}:${q.done ? 1 : 0}`).join("|");
+    if (sig !== lastQuestSig) {
+      lastQuestSig = sig;
+      els.questList.innerHTML = game.quests.map((q) => {
+        const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
+        return `<div class="quest-chip${q.done ? " done" : ""}">` +
+          `<span class="q-text">${q.done ? "✓ " : "📜 "}${q.text}</span>` +
+          `<span class="q-bar"><span style="width:${pct}%"></span></span>` +
+          `<span class="q-prog">${Math.min(q.progress, q.target)}/${q.target} · +${q.reward}c</span></div>`;
+      }).join("");
+    }
+  }
 }

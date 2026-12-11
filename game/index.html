@@ -3,96 +3,93 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Golden Acres 3D — Till · Plant · Water · Harvest</title>
 <link rel="icon" href="data:,">
-<title>Golden Acres 3D — Make the best farming game</title>
 <link rel="stylesheet" href="style.css">
+<script src="vendor/three.min.js"></script>
 </head>
 <body>
-<canvas id="scene"></canvas>
+<div id="app">
+  <canvas id="scene"></canvas>
 
-<div id="topbar">
-  <div class="brand">⭐ GOLDEN ACRES <span class="tag3d">3D</span><small>TILL · PLANT · WATER · HARVEST</small></div>
-  <div class="daybox">
-    <div><b id="day">Day 1</b> <span id="season">Spring · Sunny</span></div>
-    <div class="daybarwrap"><div id="daybar"></div></div>
-    <div id="clock">06:00</div>
-  </div>
-  <div class="pills">
-    <div class="pill">🪙 <b id="coins">60</b></div>
-    <div class="pill">💧 <b id="water">12 / 12</b></div>
-    <button id="sndbtn" title="Sound (M)">🔇</button>
-    <button id="pausebtn" title="Pause (P)">⏸</button>
-  </div>
-</div>
-
-<div id="questlist"></div>
-
-<div id="guide">
-  <b>CROP GUIDE</b>
-  <div><span class="dot" style="background:#e8b93a"></span> Wheat <i>25s · 12c · ×2 Spring</i></div>
-  <div><span class="dot" style="background:#e8722a"></span> Carrot <i>40s · 25c · ×2 Winter</i></div>
-  <div><span class="dot" style="background:#d92626"></span> Tomato <i>55s · 45c · ×2 Summer</i></div>
-  <div><span class="dot" style="background:#8a4fd0"></span> Berry <i>45s · 38c · ×2 Spring</i></div>
-  <div><span class="dot" style="background:#e87a12"></span> Pumpkin <i>75s · 80c · ×2 Autumn</i></div>
-  <div class="hint" id="fishcd">🎣 Click the pond to fish (+8c)</div>
-  <div class="hint" id="saungcd">🛖 Click the saung to rest (refills water)</div>
-</div>
-
-<div id="bottombar">
-  <div id="seeds">SEEDS Wheat 6 Carrot 4 Tomato 3 Berry 2 Pumpkin 1</div>
-  <div id="harvested">HARVESTED 0 crops · Best day: 0 coins</div>
-  <div id="toolbar">
-    <button data-tool="hoe">🪏<span>Hoe</span><em>1</em></button>
-    <button data-tool="water">💧<span>Water</span><em>2</em></button>
-    <button data-tool="harvest">🧺<span>Harvest</span><em>3</em></button>
-    <button data-tool="wheat">🌾<span>Wheat</span><em>4</em></button>
-    <button data-tool="carrot">🥕<span>Carrot</span><em>5</em></button>
-    <button data-tool="tomato">🍅<span>Tomato</span><em>6</em></button>
-    <button data-tool="berry">🫐<span>Berry</span><em>7</em></button>
-    <button data-tool="pumpkin">🎃<span>Pumpkin</span><em>8</em></button>
-    <button data-tool="shop">🛒<span>Shop</span><em>B</em></button>
-    <button data-tool="well">🪣<span>Well</span><em>·</em></button>
-  </div>
-</div>
-
-<div id="crow-marker">!</div>
-<div id="toast"></div>
-
-<div id="title" class="overlay">
-  <div class="panel">
-    <h1>⭐ GOLDEN ACRES <span class="tag3d">3D</span></h1>
-    <p class="sub">Till · Plant · Water · Harvest — now in 3D!</p>
-    <div class="howto">
-      <div><b>🪏 Hoe</b> a plot, <b>plant</b> a seed, <b>💧 water</b> it, <b>🧺 harvest</b> when ripe.</div>
-      <div>🌧️ Rain waters everything · 🐦 Click crows away · ✨ Golden crops pay 5×</div>
-      <div>🎣 Fish the pond (+8c) · 🌬️ Windmill pays +2 per wheat · 🛖 Rest at the saung to refill water</div>
-      <div>Keys: <b>1–8</b> tools · <b>B</b> shop · <b>N</b> sleep · <b>P</b> pause · <b>M</b> sound · <b>WASD</b> walk</div>
+  <!-- Top bar -->
+  <div id="topbar">
+    <div class="panel" id="title-panel">
+      <div class="game-title">⭐ GOLDEN ACRES <span class="badge3d">3D</span></div>
+      <div class="game-sub">TILL · PLANT · WATER · HARVEST</div>
     </div>
-    <button id="startbtn">▶ Start Farming</button>
-    <p class="fine">Favourite-season crops pay double · Winter grows at half speed · 75-second days</p>
+    <div class="panel" id="day-panel">
+      <div id="day-line">Day 1 · Spring · Sunny</div>
+      <div class="daybar"><div id="day-fill"></div></div>
+      <div id="clock-line">06:00</div>
+    </div>
+    <div class="panel fairday" id="fairday-panel">FAIR DAY: Wheat +65%</div>
+    <div class="panel stat" id="coins-panel">🪙 <span id="coins">0</span></div>
+    <div class="panel stat" id="water-panel">💧 <span id="water">12 / 12</span></div>
+    <div class="panel stat" id="energy-panel">⚡ <div class="energybar"><div id="energy-fill"></div></div> <span id="energy-num">100 / 100</span></div>
+    <button class="panel icon-btn" id="sound-btn" title="Sound">🔇</button>
+    <button class="panel icon-btn" id="pause-btn" title="Pause">⏸</button>
+  </div>
+
+  <!-- Fair orders (left) -->
+  <div id="orders"></div>
+
+  <!-- Crop guide (right) -->
+  <div class="panel" id="guide">
+    <div class="guide-title">CROP GUIDE</div>
+    <div id="guide-list"></div>
+    <div class="guide-hint">🎣 Click the pond to fish (+8c)</div>
+    <div class="guide-hint">🛖 Click the saung to rest (refills water + energy)</div>
+    <div class="guide-hint">🌾 Click the watermill to mill flour</div>
+  </div>
+
+  <!-- Mill badge -->
+  <div id="mill-badge" class="hidden">Mill: Flour Ready!</div>
+
+  <!-- Bottom status + toolbar -->
+  <div id="bottom">
+    <div id="status-line">
+      <span id="seeds-line">SEEDS Wheat 6 Carrot 4 Tomato 3 Berry 2 Pumpkin 1</span>
+      <span id="harvest-line">HARVESTED 0 crops · Best day: 0 coins · Flour: 0 · Wheat: 0</span>
+    </div>
+    <div id="toolbar"></div>
+    <div id="menu-row">
+      <button data-menu="shop">🛒 Shop</button>
+      <button data-menu="mill">🌾 Market &amp; Mill</button>
+      <button data-menu="calendar">📅 Calendar</button>
+      <button data-menu="endday">🌙 End Day (N)</button>
+      <button data-menu="ledger">📒 Ledger</button>
+      <button data-menu="help">❓ Help</button>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden"></div>
+
+  <!-- Modals -->
+  <div id="modal-backdrop" class="hidden">
+    <div class="modal" id="modal"></div>
+  </div>
+
+  <!-- Title screen -->
+  <div id="title-screen">
+    <div class="title-card">
+      <div class="title-big">⭐ GOLDEN ACRES 3D</div>
+      <div class="title-tag">A soft pastoral valley farm</div>
+      <p>Till the beds, plant five crops, water them, and harvest.
+      Fill Fair Orders, mill wheat into flour, fish the pond,
+      rest at the saung — and watch the farmer lead his cow down the lane.</p>
+      <div class="title-how">
+        <b>How to play</b><br>
+        Click a plot to hoe · plant · water · harvest (tools 1–9)<br>
+        B — Shop · N — End day · P — Pause · M — Sound<br>
+        WASD / Space — walk the farmer · Click pond / saung / watermill
+      </div>
+      <button id="start-btn">▶ Start Farming</button>
+      <div class="title-best" id="title-best"></div>
+    </div>
   </div>
 </div>
-
-<div id="shop" class="overlay hidden">
-  <div class="panel">
-    <h2>🛒 Shop</h2>
-    <h3>Seeds</h3>
-    <div id="shop-seeds"></div>
-    <h3>Upgrades</h3>
-    <div id="shop-upgrades"></div>
-    <button id="shopclose">Close (B)</button>
-  </div>
-</div>
-
-<div id="summary" class="overlay hidden">
-  <div class="panel">
-    <h2 id="sum-title">Day 1 Complete</h2>
-    <div id="sum-body"></div>
-    <button id="nextday">▶ Next Day (N)</button>
-  </div>
-</div>
-
-<script src="vendor/three.min.js"></script>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

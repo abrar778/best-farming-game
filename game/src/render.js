@@ -1,592 +1,981 @@
-// Golden Acres 3D — Three.js renderer (fresh for v6).
-// Readable isometric farm: steep camera, clear plot borders, crops that read
-// by size + colour at every growth stage. No external assets, no network.
-// three.min.js (r128, UMD) is loaded by a classic <script> in index.html,
-// so the renderer uses the global THREE here.
+// Golden Acres v9 — Three.js scene: soft pastel pastoral valley, low contrast.
+// All geometry is built fresh here with plain Three.js primitives.
+
+import { CROPS, CROP_ORDER, PALETTE, GRID_COLS, GRID_ROWS, PLOT_SPACING, SEASONS } from './config.js';
 
 const THREE = window.THREE;
-import { GRID_COLS, GRID_ROWS, PLOT, GAP, CROPS, SEASON_TINT, SEASON_SKY } from './config.js';
 
-const LAMB = (c, e) => new THREE.MeshLambertMaterial({ color: c, emissive: e || 0x000000 });
-const SOIL_TILLED = 0x6b4423, SOIL_WET = 0x4a2c14, SOIL_IDLE = 0x7fae56;
-let currentSeason = 'Spring';
+function lam(color, extra = {}) {
+  return new THREE.MeshLambertMaterial({ color, ...extra });
+}
+function box(w, h, d, color, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lam(color));
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
+function cyl(rt, rb, h, color, x = 0, y = 0, z = 0, seg = 10) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), lam(color));
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
+function sph(r, color, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), lam(color));
+  m.position.set(x, y, z); m.scale.set(sx, sy, sz);
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
+function cone(r, h, color, x = 0, y = 0, z = 0, seg = 10) {
+  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, seg), lam(color));
+  m.position.set(x, y, z);
+  m.castShadow = true; m.receiveShadow = true;
+  return m;
+}
 
-export function createRenderer(canvas) {
+export function createView(canvas) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(SEASON_SKY.Spring);
-  scene.fog = new THREE.Fog(0x8ec9ee, 34, 60);
-  const camera = new THREE.PerspectiveCamera(52, 1, 0.1, 120);
-  // Steep, readable angle: farm fills the middle band, decorations at the corners.
-  camera.position.set(0, 20.5, 13.8);
-  camera.lookAt(0, 0, -0.9);
+  scene.background = new THREE.Color(PALETTE.sky);
+  scene.fog = new THREE.Fog(PALETTE.fog, 34, 62);
 
-  const hemi = new THREE.HemisphereLight(0xcfe8ff, 0x8a9a6a, 0.95);
+  const camera = new THREE.PerspectiveCamera(62, 1, 0.1, 120);
+  camera.position.set(0.5, 32, 26);
+  camera.lookAt(0, 0, 0.5);
+
+  // ---- soft, low-contrast lighting: strong hemisphere fill, gentle sun ----
+  const hemi = new THREE.HemisphereLight(0xdceaf2, 0xb8c4a8, 0.95);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff2cc, 1.05);
-  sun.position.set(8, 16, 7);
+  const dir = new THREE.DirectionalLight(0xfff2dd, 0.72);
+  dir.position.set(10, 18, 8);
+  dir.castShadow = true;
+  dir.shadow.mapSize.set(1024, 1024);
+  dir.shadow.camera.left = -22; dir.shadow.camera.right = 22;
+  dir.shadow.camera.top = 22; dir.shadow.camera.bottom = -22;
+  dir.shadow.bias = -0.0005;
+  scene.add(dir);
+  const sun = sph(1.1, 0xf5e6b8, 16, 15, -14); sun.material = new THREE.MeshBasicMaterial({ color: 0xf5e6b8 });
   scene.add(sun);
-  const moonLight = new THREE.DirectionalLight(0x9fb8ff, 0);
-  moonLight.position.set(-6, 14, -8);
-  scene.add(moonLight);
+  const moon = sph(0.9, 0xe8e4d8, -14, 15, -12); moon.material = new THREE.MeshBasicMaterial({ color: 0xe8e4d8 });
+  moon.visible = false; scene.add(moon);
 
-  // ---- ground ----
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(26, 48), LAMB(0x86c95e));
-  ground.rotation.x = -Math.PI / 2;
-  scene.add(ground);
-  // soft grass patches for depth
-  for (let i = 0; i < 26; i++) {
-    const a = (i * 2.39996) % (Math.PI * 2), r = 7 + ((i * 37) % 16);
-    const p = new THREE.Mesh(new THREE.CircleGeometry(0.9 + ((i * 13) % 10) / 12, 12), LAMB(i % 2 ? 0x7cbc55 : 0x90d166));
-    p.rotation.x = -Math.PI / 2;
-    p.position.set(Math.cos(a) * r, 0.01, Math.sin(a) * r - 1);
-    scene.add(p);
-  }
-  // dirt path from the bottom edge to the farm
-  const path = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 7.5), LAMB(0xd9b380));
-  path.rotation.x = -Math.PI / 2;
-  path.position.set(0, 0.02, 7.6);
-  scene.add(path);
+  const view = {
+    renderer, scene, camera, hemi, dir, sun, moon,
+    plots: [], farmer: null, cowPair: null, crow: null, fish: [],
+    windmillBlades: null, millWheel: null, sheep: [], chickens: [],
+    clouds: [], butterflies: [], birds: [], rain: null, stars: null,
+    sprinklerPosts: [], goldenRings: [],
+  };
 
-  // ---- farm plots ----
-  const gridW = GRID_COLS * PLOT + (GRID_COLS - 1) * GAP;
-  const gridD = GRID_ROWS * PLOT + (GRID_ROWS - 1) * GAP;
-  const x0 = -gridW / 2 + PLOT / 2, z0 = -gridD / 2 + PLOT / 2;
-  const plotMeshes = [], cropGroups = [], wetSheen = [];
-  const plotGeo = new THREE.BoxGeometry(PLOT, 0.22, PLOT);
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      const x = x0 + c * (PLOT + GAP), z = z0 + r * (PLOT + GAP);
-      const m = new THREE.Mesh(plotGeo, LAMB(SOIL_IDLE));
-      m.position.set(x, 0.11, z);
-      m.userData = { plot: r * GRID_COLS + c };
-      scene.add(m);
-      plotMeshes.push(m);
-      // wet sheen (hidden unless watered)
-      const sheen = new THREE.Mesh(new THREE.PlaneGeometry(PLOT * 0.92, PLOT * 0.92), new THREE.MeshLambertMaterial({ color: 0x3f6fb5, transparent: true, opacity: 0.28 }));
-      sheen.rotation.x = -Math.PI / 2;
-      sheen.position.set(x, 0.235, z);
-      sheen.visible = false;
-      scene.add(sheen);
-      wetSheen.push(sheen);
-      // crop holder
-      const g = new THREE.Group();
-      g.position.set(x, 0.22, z);
-      scene.add(g);
-      cropGroups.push(g);
-    }
-  }
-  // crisp plot rims so the 6x4 grid reads at a glance
-  const rimMat = LAMB(0x5d3a1a);
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      const x = x0 + c * (PLOT + GAP), z = z0 + r * (PLOT + GAP);
-      const rim = new THREE.Mesh(new THREE.BoxGeometry(PLOT + 0.1, 0.06, PLOT + 0.1), rimMat);
-      rim.position.set(x, 0.03, z);
-      scene.add(rim);
-    }
-  }
-
-  // ---- pond (bottom-left) ----
-  const pond = new THREE.Group();
-  pond.position.set(-6.6, 0, 2.8);
-  const water = new THREE.Mesh(new THREE.CircleGeometry(1.9, 28), new THREE.MeshLambertMaterial({ color: 0x3f9fd8, emissive: 0x0d3a5c }));
-  water.rotation.x = -Math.PI / 2; water.position.y = 0.06;
-  pond.add(water);
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    const stone = new THREE.Mesh(new THREE.SphereGeometry(0.22 + (i % 3) * 0.05, 8, 6), LAMB(0xb9b3a4));
-    stone.position.set(Math.cos(a) * 1.95, 0.08, Math.sin(a) * 1.95);
-    stone.scale.y = 0.6;
-    pond.add(stone);
-  }
-  for (let i = 0; i < 5; i++) { // reeds
-    const reed = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.9 + i * 0.08, 5), LAMB(0x3f7a2e));
-    const a = 0.6 + i * 0.9;
-    reed.position.set(Math.cos(a) * 1.7, 0.5, Math.sin(a) * 1.7);
-    reed.rotation.z = (i % 2 ? 0.14 : -0.1);
-    pond.add(reed);
-  }
-  scene.add(pond);
-  const fishes = [];
-  const fishCols = [0xff8c42, 0xf5f5f5, 0xffd23f];
-  for (let i = 0; i < 3; i++) {
-    const f = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.55, 8), LAMB(fishCols[i]));
-    body.rotation.x = Math.PI / 2; body.rotation.z = 0;
-    body.scale.set(1, 1, 0.55);
-    f.add(body);
-    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.12, 0.25, 4), LAMB(fishCols[i]));
-    tail.rotation.x = -Math.PI / 2; tail.position.z = -0.35;
-    f.add(tail);
-    f.position.y = 0.09;
-    pond.add(f);
-    fishes.push({ g: f, a: i * 2.1, r: 0.9 + i * 0.28, sp: 0.5 + i * 0.16 });
-  }
-
-  // ---- windmill (top-right) ----
-  const mill = new THREE.Group();
-  mill.position.set(6.4, 0, -3.4);
-  const tower = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.45, 3.4, 10), LAMB(0xf2e8d5));
-  tower.position.y = 1.7;
-  mill.add(tower);
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(1.35, 1.25, 10), LAMB(0x8a4b2a));
-  roof.position.y = 4.05;
-  mill.add(roof);
-  const door = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.1, 0.12), LAMB(0x5d3a1a));
-  door.position.set(0, 0.55, 1.42);
-  mill.add(door);
-  const win = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.1), LAMB(0x2c4a6b));
-  win.position.set(0, 2.4, 1.28);
-  mill.add(win);
-  const hub = new THREE.Group();
-  hub.position.set(0, 3.1, 1.5);
-  for (let i = 0; i < 4; i++) {
-    const blade = new THREE.Group();
-    const spar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.3, 0.06), LAMB(0x6b4423));
-    spar.position.y = 1.15;
-    blade.add(spar);
-    const sail = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.7, 0.03), LAMB(0xf7f3e8));
-    sail.position.set(0.32, 1.35, 0.02);
-    blade.add(sail);
-    blade.rotation.z = (i * Math.PI) / 2;
-    hub.add(blade);
-  }
-  mill.add(hub);
-  const millShadow = new THREE.Mesh(new THREE.CircleGeometry(1.9, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.14 }));
-  millShadow.rotation.x = -Math.PI / 2; millShadow.position.y = 0.02;
-  mill.add(millShadow);
-  scene.add(mill);
-
-  // ---- saung (top-left) ----
-  const saung = new THREE.Group();
-  saung.position.set(-6.6, 0, -3.2);
-  const postMat = LAMB(0x6b4423);
-  [[-1.1, -0.8], [1.1, -0.8], [-1.1, 0.8], [1.1, 0.8]].forEach(([x, z]) => {
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 1.7, 6), postMat);
-    p.position.set(x, 0.85, z);
-    saung.add(p);
-  });
-  const floor = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.14, 2.0), LAMB(0x9a6b3f));
-  floor.position.y = 0.12;
-  saung.add(floor);
-  const sRoof = new THREE.Mesh(new THREE.ConeGeometry(2.15, 1.25, 4), LAMB(0xd9a441));
-  sRoof.position.y = 2.35; sRoof.rotation.y = Math.PI / 4;
-  saung.add(sRoof);
-  const bench = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.12, 0.5), LAMB(0x7a4a21));
-  bench.position.set(0, 0.55, 0.45);
-  saung.add(bench);
-  const table = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.08, 0.6), LAMB(0x8a5a2e));
-  table.position.set(0, 0.6, -0.35);
-  saung.add(table);
-  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.55, 0.12), postMat);
-  leg.position.set(0, 0.32, -0.35);
-  saung.add(leg);
-  const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), new THREE.MeshLambertMaterial({ color: 0xffc94d, emissive: 0xcc7a00 }));
-  lantern.position.set(0.9, 1.55, 0.3);
-  saung.add(lantern);
-  scene.add(saung);
-
-  // ---- well (right) ----
-  const well = new THREE.Group();
-  well.position.set(6.9, 0, 2.5);
-  const wBase = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.85, 0.9, 10), LAMB(0x9a9a92));
-  wBase.position.y = 0.45;
-  well.add(wBase);
-  const wWater = new THREE.Mesh(new THREE.CircleGeometry(0.6, 14), LAMB(0x2c6ea8));
-  wWater.rotation.x = -Math.PI / 2; wWater.position.y = 0.92;
-  well.add(wWater);
-  [[-0.7, 0], [0.7, 0]].forEach(([x]) => {
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.5, 6), postMat);
-    p.position.set(x, 1.4, 0);
-    well.add(p);
-  });
-  const wRoof = new THREE.Mesh(new THREE.ConeGeometry(1.05, 0.7, 4), LAMB(0x8a4b2a));
-  wRoof.position.y = 2.4; wRoof.rotation.y = Math.PI / 4;
-  well.add(wRoof);
-  scene.add(well);
-
-  // ---- trees (frame the field, kept off the grid) ----
-  const treeSpots = [[-10.6, -0.6], [10.7, -0.8], [-5.2, -6.9], [5.4, -6.9], [0.2, -7.6], [-11, 5.6], [11, 5.4], [-9.8, -5.6], [9.9, -5.8]];
-  treeSpots.forEach(([x, z], i) => {
-    const t = new THREE.Group();
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 1.1, 6), LAMB(0x6b4423));
-    trunk.position.y = 0.55;
-    t.add(trunk);
-    const c1 = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8), LAMB(i % 2 ? 0x4e8f3a : 0x5da244));
-    c1.position.y = 1.7;
-    t.add(c1);
-    const c2 = new THREE.Mesh(new THREE.SphereGeometry(0.6, 9, 7), LAMB(0x6db34e));
-    c2.position.set(0.35, 2.35, 0.15);
-    t.add(c2);
-    const sh = new THREE.Mesh(new THREE.CircleGeometry(1.1, 14), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.12 }));
-    sh.rotation.x = -Math.PI / 2; sh.position.y = 0.02;
-    t.add(sh);
-    t.position.set(x, 0, z);
-    scene.add(t);
-  });
-
-  // ---- clouds, sun, moon, stars ----
-  const clouds = [];
-  for (let i = 0; i < 4; i++) {
-    const cl = new THREE.Group();
-    [[0, 0, 0, 1.4], [1.2, 0.2, 0.3, 1.0], [-1.1, 0.1, -0.2, 0.9]].forEach(([x, y, z, s]) => {
-      const b = new THREE.Mesh(new THREE.SphereGeometry(s, 10, 8), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }));
-      b.position.set(x, y, z); b.scale.y = 0.55;
-      cl.add(b);
-    });
-    cl.position.set(-14 + i * 9, 11 + (i % 2), -10 - i * 2);
-    scene.add(cl);
-    clouds.push(cl);
-  }
-  const sunBall = new THREE.Mesh(new THREE.SphereGeometry(1.1, 14, 10), new THREE.MeshBasicMaterial({ color: 0xffdf5e }));
-  sunBall.position.set(10, 15, -14);
-  scene.add(sunBall);
-  const moonBall = new THREE.Mesh(new THREE.SphereGeometry(0.85, 14, 10), new THREE.MeshBasicMaterial({ color: 0xf2f0e0 }));
-  moonBall.position.set(-11, 14, -13);
-  moonBall.visible = false;
-  scene.add(moonBall);
-  const starGeo = new THREE.BufferGeometry();
-  const starPos = [];
-  for (let i = 0; i < 220; i++) starPos.push((Math.random() - 0.5) * 60, 9 + Math.random() * 14, -8 - Math.random() * 22);
-  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
-  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 0.22 }));
-  stars.visible = false;
-  scene.add(stars);
-
-  // ---- rain ----
-  const RAIN_N = 260;
-  const rainGeo = new THREE.BufferGeometry();
-  const rainPos = new Float32Array(RAIN_N * 6);
-  const rainSeeds = [];
-  for (let i = 0; i < RAIN_N; i++) {
-    rainSeeds.push({ x: (Math.random() - 0.5) * 24, y: Math.random() * 12, z: (Math.random() - 0.5) * 20 - 1 });
-  }
-  const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: 0x9ec8e8, transparent: true, opacity: 0.55 }));
-  rain.visible = false;
-  rain.frustumCulled = false;
-  scene.add(rain);
-
-  // ---- farmer ----
-  const farmer = new THREE.Group();
-  const fBody = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.32, 0.62, 10), LAMB(0x3a7bd5));
-  fBody.position.y = 0.72;
-  farmer.add(fBody);
-  const fHead = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), LAMB(0xf2c297));
-  fHead.position.y = 1.18;
-  farmer.add(fHead);
-  const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.05, 14), LAMB(0xe8c95a));
-  hatBrim.position.y = 1.36;
-  farmer.add(hatBrim);
-  const hatTop = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.3, 12), LAMB(0xd9b13c));
-  hatTop.position.y = 1.52;
-  farmer.add(hatTop);
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.14), LAMB(0x5d3a1a));
-  legL.position.set(-0.12, 0.21, 0);
-  farmer.add(legL);
-  const legR = legL.clone();
-  legR.position.x = 0.12;
-  farmer.add(legR);
-  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.4, 0.11), LAMB(0x3a7bd5));
-  armL.position.set(-0.34, 0.85, 0);
-  farmer.add(armL);
-  const armR = armL.clone();
-  armR.position.x = 0.34;
-  farmer.add(armR);
-  const fShadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 14), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.16 }));
-  fShadow.rotation.x = -Math.PI / 2; fShadow.position.y = 0.02;
-  farmer.add(fShadow);
-  farmer.position.set(0, 0, 6.4);
-  scene.add(farmer);
-
-  // ---- crow ----
-  const crow = new THREE.Group();
-  const cBody = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), LAMB(0x1a1a22));
-  cBody.scale.set(1, 0.85, 1.5);
-  crow.add(cBody);
-  const cHead = new THREE.Mesh(new THREE.SphereGeometry(0.17, 9, 7), LAMB(0x1a1a22));
-  cHead.position.set(0, 0.2, 0.42);
-  crow.add(cHead);
-  const beak = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.28, 6), LAMB(0xffa726));
-  beak.rotation.x = Math.PI / 2; beak.position.set(0, 0.18, 0.68);
-  crow.add(beak);
-  const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.04, 0.55), LAMB(0x2c2c38));
-  wingL.position.set(-0.3, 0.08, 0);
-  crow.add(wingL);
-  const wingR = wingL.clone();
-  wingR.position.x = 0.3;
-  crow.add(wingR);
-  // generous invisible hit sphere so the crow is easy to click
-  const hit = new THREE.Mesh(new THREE.SphereGeometry(0.85, 8, 6), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-  crow.add(hit);
-  crow.visible = false;
-  scene.add(crow);
-
-  // ---- sprinkler posts (hidden until bought) ----
-  const sprinklers = [];
-  [[-gridW / 2 - 0.9, -gridD / 2 - 0.9], [gridW / 2 + 0.9, -gridD / 2 - 0.9]].forEach(([x, z]) => {
-    const s = new THREE.Group();
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 1.0, 8), LAMB(0x4a7a3a));
-    post.position.y = 0.5;
-    s.add(post);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), LAMB(0x2c6ea8));
-    head.position.y = 1.05;
-    s.add(head);
-    s.position.set(x, 0, z);
-    s.visible = false;
-    scene.add(s);
-    sprinklers.push(s);
-  });
-
-  // ---- particles (harvest bursts + golden sparkles) ----
-  const bursts = [];
-  function burst(x, z, color) {
-    const g = new THREE.Group();
-    for (let i = 0; i < 10; i++) {
-      const p = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 5), new THREE.MeshBasicMaterial({ color }));
-      const a = (i / 10) * Math.PI * 2;
-      p.position.set(Math.cos(a) * 0.2, 0.3, Math.sin(a) * 0.2);
-      p.userData = { vx: Math.cos(a) * 1.6, vy: 2.2 + (i % 3) * 0.5, vz: Math.sin(a) * 1.6, life: 0.7 };
-      g.add(p);
-    }
-    g.position.set(x, 0.2, z);
-    scene.add(g);
-    bursts.push(g);
-  }
-  const sparkles = [];
-  function goldenRing(x, z) {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.85, 0.07, 8, 24), new THREE.MeshBasicMaterial({ color: 0xffd700 }));
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(x, 0.26, z);
-    scene.add(ring);
-    const sp = [];
-    for (let i = 0; i < 6; i++) {
-      const s = new THREE.Mesh(new THREE.SphereGeometry(0.06, 6, 5), new THREE.MeshBasicMaterial({ color: 0xffe97a }));
-      sp.push(s);
-      scene.add(s);
-    }
-    sparkles.push({ ring, sp, x, z, a: 0 });
-    return sparkles[sparkles.length - 1];
-  }
-
-  // ---- crop visuals ----
-  function cropMesh(key, stage, golden) {
-    const g = new THREE.Group();
-    const c = CROPS[key];
-    const leaf = golden ? 0xffd700 : 0x4e9a35;
-    const leafDark = golden ? 0xd9a800 : 0x3c7a28;
-    const fruit = golden ? 0xffd700 : c.fruit;
-    if (stage === 0) {
-      for (let i = -1; i <= 1; i++) {
-        const s = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.32, 6), LAMB(leaf));
-        s.position.set(i * 0.22, 0.16, (i % 2) * 0.12);
-        g.add(s);
-      }
-    } else if (stage === 1) {
-      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.5, 6), LAMB(leafDark));
-      stem.position.y = 0.25;
-      g.add(stem);
-      for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * Math.PI * 2;
-        const lf = new THREE.Mesh(new THREE.SphereGeometry(0.16, 7, 5), LAMB(leaf));
-        lf.scale.set(1, 0.45, 0.6);
-        lf.position.set(Math.cos(a) * 0.2, 0.42, Math.sin(a) * 0.2);
-        g.add(lf);
-      }
-    } else if (stage === 2) {
-      for (let i = 0; i < 5; i++) {
-        const a = (i / 5) * Math.PI * 2;
-        const lf = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), LAMB(i % 2 ? leaf : leafDark));
-        lf.scale.set(1, 0.6, 0.8);
-        lf.position.set(Math.cos(a) * 0.26, 0.42, Math.sin(a) * 0.26);
-        g.add(lf);
-      }
-      const bud = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), LAMB(fruit));
-      bud.position.y = 0.62;
-      g.add(bud);
-    } else {
-      if (key === 'wheat') {
-        for (let i = 0; i < 7; i++) {
-          const a = (i / 7) * Math.PI * 2;
-          const stalk = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.85, 5), LAMB(0xc99a2e));
-          stalk.position.set(Math.cos(a) * 0.28, 0.45, Math.sin(a) * 0.28);
-          stalk.rotation.z = Math.cos(a) * 0.12;
-          g.add(stalk);
-          const head = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.3, 0.12), LAMB(fruit));
-          head.position.set(Math.cos(a) * 0.31, 0.92, Math.sin(a) * 0.31);
-          g.add(head);
-        }
-      } else if (key === 'pumpkin') {
-        const p = new THREE.Mesh(new THREE.SphereGeometry(0.5, 12, 9), LAMB(fruit));
-        p.scale.y = 0.75;
-        p.position.y = 0.38;
-        g.add(p);
-        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.25, 6), LAMB(0x3c7a28));
-        stem.position.y = 0.78;
-        g.add(stem);
-        for (let i = 0; i < 3; i++) {
-          const lf = new THREE.Mesh(new THREE.SphereGeometry(0.2, 7, 5), LAMB(leaf));
-          lf.scale.set(1, 0.4, 0.7);
-          lf.position.set((i - 1) * 0.4, 0.18, -0.35);
-          g.add(lf);
-        }
-      } else {
-        for (let i = 0; i < 4; i++) {
-          const a = (i / 4) * Math.PI * 2 + 0.4;
-          const lf = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), LAMB(leaf));
-          lf.scale.set(1, 0.5, 0.7);
-          lf.position.set(Math.cos(a) * 0.3, 0.35, Math.sin(a) * 0.3);
-          g.add(lf);
-        }
-        const n = key === 'berry' ? 5 : 3;
-        for (let i = 0; i < n; i++) {
-          const a = (i / n) * Math.PI * 2;
-          const f = new THREE.Mesh(new THREE.SphereGeometry(key === 'carrot' ? 0.14 : 0.19, 9, 7), LAMB(fruit));
-          f.position.set(Math.cos(a) * 0.24, 0.62, Math.sin(a) * 0.24);
-          g.add(f);
-        }
-        if (key === 'carrot') {
-          for (let i = 0; i < 3; i++) {
-            const top = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.35, 6), LAMB(leaf));
-            top.position.set((i - 1) * 0.2, 0.85, 0);
-            g.add(top);
-          }
-        }
-      }
-    }
-    return g;
-  }
-
-  // ---- API ----
-  const ray = new THREE.Raycaster();
-  const ndc = new THREE.Vector2();
-  function plotIndexAt(clientX, clientY) {
-    const r = canvas.getBoundingClientRect();
-    ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
-    ray.setFromCamera(ndc, camera);
-    const hit = ray.intersectObjects(plotMeshes, false)[0];
-    return hit ? hit.object.userData.plot : -1;
-  }
-  function pickAt(clientX, clientY, objects) {
-    const r = canvas.getBoundingClientRect();
-    ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
-    ray.setFromCamera(ndc, camera);
-    return ray.intersectObjects(objects, true).length > 0;
-  }
-  function screenPos(v3) {
-    const v = v3.clone().project(camera);
-    const r = canvas.getBoundingClientRect();
-    return { x: (v.x * 0.5 + 0.5) * r.width + r.left, y: (-v.y * 0.5 + 0.5) * r.height + r.top, behind: v.z > 1 };
-  }
-  function screenXYZ(x, y, z) {
-    return screenPos(new THREE.Vector3(x, y, z));
-  }
-  function plotPos(i) {
-    const m = plotMeshes[i];
-    return new THREE.Vector3(m.position.x, 0.4, m.position.z);
-  }
-
-  let time = 0;
+  resize();
+  window.addEventListener('resize', resize);
   function resize() {
-    const w = canvas.clientWidth || window.innerWidth, h = canvas.clientHeight || window.innerHeight;
+    const w = canvas.clientWidth || 900, h = canvas.clientHeight || 1280;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
 
+  buildGround(view);
+  buildFarm(view);
+  buildRiver(view);
+  buildWatermill(view);
+  buildHouses(view);
+  buildWindmill(view);
+  buildSaung(view);
+  buildWell(view);
+  buildPond(view);
+  buildNature(view);
+  buildOrnaments(view);
+  buildAnimals(view);
+  buildCowPair(view);
+  buildPlayerFarmer(view);
+  buildCrow(view);
+  buildSkyExtras(view);
+  return view;
+}
+
+// ---------- ground ----------
+function buildGround(view) {
+  const { scene } = view;
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(70, 60), lam(PALETTE.ground));
+  g.rotation.x = -Math.PI / 2; g.receiveShadow = true;
+  scene.add(g);
+  // soft patches so the grass is not one flat colour
+  const patchCols = [PALETTE.groundPatchA, PALETTE.groundPatchB];
+  for (let i = 0; i < 26; i++) {
+    const r = 2 + Math.random() * 4;
+    const p = new THREE.Mesh(new THREE.CircleGeometry(r, 14), lam(patchCols[i % 2]));
+    p.rotation.x = -Math.PI / 2;
+    p.position.set(-26 + Math.random() * 52, 0.01, -24 + Math.random() * 44);
+    p.receiveShadow = true;
+    scene.add(p);
+  }
+}
+
+// ---------- farm beds ----------
+function buildFarm(view) {
+  const { scene } = view;
+  const ox = -((GRID_COLS - 1) * PLOT_SPACING) / 2;
+  const oz = -((GRID_ROWS - 1) * PLOT_SPACING) / 2;
+  for (let r = 0; r < GRID_ROWS; r++) {
+    for (let c = 0; c < GRID_COLS; c++) {
+      const x = ox + c * PLOT_SPACING;
+      const z = oz + r * PLOT_SPACING;
+      const group = new THREE.Group();
+      group.position.set(x, 0, z);
+      // wooden frame
+      const frame = box(2.1, 0.22, 2.1, PALETTE.bedFrame, 0, 0.11, 0);
+      frame.material = lam(PALETTE.bedFrame);
+      group.add(frame);
+      const soil = box(1.9, 0.18, 1.9, PALETTE.soil, 0, 0.14, 0);
+      soil.name = 'soil';
+      group.add(soil);
+      const cropGroup = new THREE.Group();
+      cropGroup.position.y = 0.24;
+      group.add(cropGroup);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.07, 8, 24), lam(0xd9b96a, { emissive: 0x8a6f2a }));
+      ring.rotation.x = Math.PI / 2; ring.position.y = 0.3; ring.visible = false;
+      group.add(ring);
+      scene.add(group);
+      view.plots.push({ group, soil, cropGroup, ring, x, z, crop: null, stage: 0, golden: false });
+    }
+  }
+  // fence around the farm with a gate at the front
+  const fenceMat = lam(PALETTE.fence);
+  const fx0 = ox - 1.6, fx1 = ox + (GRID_COLS - 1) * PLOT_SPACING + 1.6;
+  const fz0 = oz - 1.6, fz1 = oz + (GRID_ROWS - 1) * PLOT_SPACING + 1.6;
+  function fenceRun(x0, z0, x1, z1) {
+    const len = Math.hypot(x1 - x0, z1 - z0);
+    const n = Math.floor(len / 1.1);
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const px = x0 + (x1 - x0) * t, pz = z0 + (z1 - z0) * t;
+      const post = box(0.12, 0.7, 0.12, PALETTE.fence, px, 0.35, pz);
+      post.material = fenceMat; view.scene.add(post);
+    }
+    const rail = box(len, 0.09, 0.09, PALETTE.fence, (x0 + x1) / 2, 0.55, (z0 + z1) / 2);
+    rail.material = fenceMat;
+    rail.rotation.y = -Math.atan2(z1 - z0, x1 - x0);
+    view.scene.add(rail);
+  }
+  fenceRun(fx0, fz0, fx1, fz0);
+  fenceRun(fx0, fz0, fx0, fz1);
+  fenceRun(fx1, fz0, fx1, fz1);
+  fenceRun(fx0, fz1, -1.2, fz1);
+  fenceRun(1.2, fz1, fx1, fz1);
+  // stone path from the gate down to the front lane
+  for (let i = 0; i < 6; i++) {
+    const s = box(1.1, 0.06, 0.9, PALETTE.pathStone, (Math.random() - 0.5) * 0.3, 0.03, fz1 + 0.7 + i * 0.85);
+    view.scene.add(s);
+  }
+}
+
+// ---------- river, bridge, dock ----------
+function buildRiver(view) {
+  const { scene } = view;
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(7, 46), lam(PALETTE.water));
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(14.5, 0.05, 0);
+  water.receiveShadow = true;
+  scene.add(water);
+  const deep = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 46), lam(PALETTE.waterDeep));
+  deep.rotation.x = -Math.PI / 2;
+  deep.position.set(14.5, 0.06, 0);
+  scene.add(deep);
+  // banks
+  const bankL = box(1.2, 0.25, 46, 0xb3c6a4, 10.6, 0.12, 0);
+  scene.add(bankL);
+  // wooden bridge across the river (front)
+  const bridge = new THREE.Group();
+  bridge.position.set(14.5, 0, 9);
+  for (let i = 0; i < 7; i++) {
+    bridge.add(box(6.4, 0.12, 0.8, 0x9a7d5a, 0, 0.5 + Math.sin((i / 6) * Math.PI) * 0.25, -2.6 + i * 0.85));
+  }
+  bridge.add(box(0.14, 0.7, 6.2, 0x9a7d5a, -3.1, 0.9, 0));
+  bridge.add(box(0.14, 0.7, 6.2, 0x9a7d5a, 3.1, 0.9, 0));
+  scene.add(bridge);
+  // dock planks
+  for (let i = 0; i < 4; i++) scene.add(box(2.2, 0.12, 0.7, 0x9a7d5a, 12.2, 0.3, 3.5 + i * 0.8));
+  // lily pads + reeds
+  for (let i = 0; i < 9; i++) {
+    const pad = new THREE.Mesh(new THREE.CircleGeometry(0.35 + Math.random() * 0.25, 10), lam(0x7fae72));
+    pad.rotation.x = -Math.PI / 2;
+    pad.position.set(12.5 + Math.random() * 4, 0.09, -18 + Math.random() * 36);
+    scene.add(pad);
+  }
+  for (let i = 0; i < 12; i++) {
+    const x = 11.2 + Math.random() * 1.2, z = -16 + Math.random() * 32;
+    scene.add(cyl(0.03, 0.05, 0.9 + Math.random() * 0.5, 0x7a9a6a, x, 0.5, z, 5));
+    scene.add(sph(0.12, 0x8a6a4e, x, 1.0 + Math.random() * 0.3, z, 0.6, 1.4, 0.6));
+  }
+  // fish under the surface
+  for (let i = 0; i < 4; i++) {
+    const f = cone(0.16, 0.55, 0xe8a34e, 0, 0.12, 0);
+    f.rotation.z = Math.PI / 2;
+    f.userData = { a: Math.random() * Math.PI * 2, r: 1 + Math.random() * 1.6, cx: 14.5, cz: -6 + i * 4, sp: 0.25 + Math.random() * 0.2 };
+    scene.add(f);
+    view.fish.push(f);
+  }
+}
+
+// ---------- watermill ----------
+function buildWatermill(view) {
+  const { scene } = view;
+  const g = new THREE.Group();
+  g.position.set(10.8, 0, -6.5);
+  g.add(box(3.2, 2.6, 2.8, PALETTE.wall, 0, 1.3, 0));
+  g.add(box(3.5, 0.3, 3.1, PALETTE.roof, 0, 2.75, 0));
+  const roof = cone(2.2, 1.2, PALETTE.roof, 0, 3.5, 0, 4);
+  roof.rotation.y = Math.PI / 4;
+  g.add(roof);
+  g.add(box(0.7, 1.2, 0.1, 0x6b4a34, 0, 0.6, 1.45));
+  g.add(box(0.6, 0.6, 0.08, 0xf5e6b8, -0.9, 1.6, 1.42));
+  g.add(box(0.6, 0.6, 0.08, 0xf5e6b8, 0.9, 1.6, 1.42));
+  g.add(cyl(0.1, 0.14, 1.6, 0x8a6a4e, 0, 3.9, -0.6, 6));
+  // waterwheel on the river side
+  const wheel = new THREE.Group();
+  wheel.position.set(2.2, 1.0, 0.4);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const spoke = box(0.12, 1.9, 0.1, 0x8a6a4e, Math.cos(a) * 0.95, Math.sin(a) * 0.95, 0);
+    spoke.rotation.z = a + Math.PI / 2;
+    wheel.add(spoke);
+    wheel.add(box(0.28, 0.5, 0.12, 0x7d6248, Math.cos(a) * 1.05, Math.sin(a) * 1.05, 0));
+  }
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.07, 8, 20), lam(0x8a6a4e));
+  wheel.add(rim);
+  g.add(wheel);
+  view.millWheel = wheel;
+  // flour sacks
+  for (let i = 0; i < 3; i++) {
+    const s = sph(0.42, PALETTE.flour, -1.4 + i * 0.5, 0.35, 1.7, 1, 0.8, 1);
+    g.add(s);
+  }
+  scene.add(g);
+  view.millGroup = g;
+}
+
+// ---------- houses ----------
+function buildHouses(view) {
+  const { scene } = view;
+  function house(x, z, roofCol, rotY) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z); g.rotation.y = rotY;
+    g.add(box(3.4, 2.4, 3.0, PALETTE.wall, 0, 1.2, 0));
+    const roof = cone(2.6, 1.5, roofCol, 0, 3.1, 0, 4);
+    roof.rotation.y = Math.PI / 4;
+    g.add(roof);
+    g.add(box(0.7, 1.3, 0.1, 0x6b4a34, 0, 0.65, 1.52));
+    g.add(box(0.65, 0.65, 0.08, 0xf5e6b8, -1.0, 1.5, 1.52));
+    g.add(box(0.65, 0.65, 0.08, 0xf5e6b8, 1.0, 1.5, 1.52));
+    g.add(box(0.4, 1.0, 0.4, 0xa89a8a, 1.1, 3.2, -0.6));
+    const smoke = sph(0.3, 0xf0ece2, 1.1, 4.0, -0.6, 1, 1, 1);
+    smoke.material = new THREE.MeshBasicMaterial({ color: 0xf0ece2, transparent: true, opacity: 0.55 });
+    smoke.name = 'smoke';
+    g.add(smoke);
+    g.userData.smoke = smoke;
+    scene.add(g);
+    return g;
+  }
+  view.houses = [house(-6.5, -10.5, PALETTE.roof, 0.15), house(4.5, -11.5, PALETTE.roofB, -0.2)];
+  // market stall with striped awning
+  const stall = new THREE.Group();
+  stall.position.set(7.5, 0, -8.5); stall.rotation.y = -0.4;
+  stall.add(box(2.6, 0.9, 1.4, 0x9a7d5a, 0, 0.45, 0));
+  const awn = box(3.0, 0.1, 1.8, 0xd8a0a0, 0, 1.9, 0);
+  stall.add(awn);
+  for (const dx of [-1.2, -0.4, 0.4, 1.2]) stall.add(cyl(0.05, 0.05, 1.9, 0x8a6a4e, dx, 0.95, -0.7, 6));
+  stall.add(sph(0.3, 0xd99a4a, -0.8, 1.05, 0.2));
+  stall.add(sph(0.28, 0xcf6a5e, 0, 1.05, 0.2));
+  stall.add(sph(0.28, 0x8a6fb0, 0.8, 1.05, 0.2));
+  stall.add(box(0.5, 0.4, 0.4, 0xc9a86a, -0.4, 1.1, -0.3));
+  scene.add(stall);
+  // clothesline
+  const cl = new THREE.Group();
+  cl.position.set(-2.5, 0, -9.5);
+  cl.add(cyl(0.05, 0.05, 1.8, 0x8a6a4e, -1.4, 0.9, 0, 6));
+  cl.add(cyl(0.05, 0.05, 1.8, 0x8a6a4e, 1.4, 0.9, 0, 6));
+  cl.add(box(0.7, 0.8, 0.04, 0xe8dcc8, -0.6, 1.35, 0));
+  cl.add(box(0.7, 0.8, 0.04, 0xa8b8c9, 0.2, 1.35, 0));
+  cl.add(box(0.7, 0.8, 0.04, 0xd8a0a0, 0.9, 1.35, 0));
+  scene.add(cl);
+}
+
+// ---------- windmill ----------
+function buildWindmill(view) {
+  const { scene } = view;
+  const g = new THREE.Group();
+  g.position.set(-11.5, 0, -7);
+  g.add(cyl(1.5, 2.0, 4.6, PALETTE.windmillTower, 0, 2.3, 0, 8));
+  g.add(cone(1.9, 1.6, PALETTE.roof, 0, 5.4, 0, 8));
+  const blades = new THREE.Group();
+  blades.position.set(0, 4.4, 1.9);
+  for (let i = 0; i < 4; i++) {
+    const b = box(0.55, 3.4, 0.08, PALETTE.windmillBlades, 0, 1.9, 0);
+    const holder = new THREE.Group();
+    holder.rotation.z = (i / 4) * Math.PI * 2;
+    holder.add(b);
+    blades.add(holder);
+  }
+  g.add(blades);
+  view.windmillBlades = blades;
+  g.add(box(0.6, 1.0, 0.1, 0x6b4a34, 0, 0.5, 2.0));
+  scene.add(g);
+}
+
+// ---------- saung ----------
+function buildSaung(view) {
+  const { scene } = view;
+  const g = new THREE.Group();
+  g.position.set(-11.5, 0, 2.5);
+  for (const [px, pz] of [[-1.1, -1.1], [1.1, -1.1], [-1.1, 1.1], [1.1, 1.1]]) {
+    g.add(cyl(0.09, 0.11, 2.2, 0x8a6a4e, px, 1.1, pz, 6));
+  }
+  const roof = cone(2.1, 1.1, PALETTE.saungRoof, 0, 2.7, 0, 4);
+  roof.rotation.y = Math.PI / 4;
+  g.add(roof);
+  g.add(box(2.2, 0.18, 1.6, 0x9a7d5a, 0, 0.55, 0));
+  g.add(box(1.8, 0.5, 0.5, 0x8a6a4e, 0, 0.35, -0.5));
+  const lantern = sph(0.16, 0xf5d98a, 0.9, 1.9, 0.9);
+  lantern.material = new THREE.MeshBasicMaterial({ color: 0xf5d98a });
+  g.add(lantern);
+  scene.add(g);
+  view.saungGroup = g;
+}
+
+// ---------- well ----------
+function buildWell(view) {
+  const { scene } = view;
+  const g = new THREE.Group();
+  g.position.set(11, 0, 5);
+  g.add(cyl(0.9, 1.0, 1.0, PALETTE.wellStone, 0, 0.5, 0, 10));
+  const w = new THREE.Mesh(new THREE.CircleGeometry(0.75, 12), lam(PALETTE.waterDeep));
+  w.rotation.x = -Math.PI / 2; w.position.y = 0.95;
+  g.add(w);
+  g.add(cyl(0.07, 0.07, 1.6, 0x8a6a4e, -0.8, 1.6, 0, 6));
+  g.add(cyl(0.07, 0.07, 1.6, 0x8a6a4e, 0.8, 1.6, 0, 6));
+  const roof = cone(1.2, 0.7, PALETTE.roof, 0, 2.6, 0, 4);
+  roof.rotation.y = Math.PI / 4;
+  g.add(roof);
+  scene.add(g);
+}
+
+// ---------- pond ----------
+function buildPond(view) {
+  const { scene } = view;
+  const pond = new THREE.Mesh(new THREE.CircleGeometry(2.4, 18), lam(PALETTE.water));
+  pond.rotation.x = -Math.PI / 2;
+  pond.position.set(-11.5, 0.06, 8);
+  pond.receiveShadow = true;
+  scene.add(pond);
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    scene.add(sph(0.32, 0xd8d2c2, -11.5 + Math.cos(a) * 2.4, 0.15, 8 + Math.sin(a) * 2.4, 1, 0.7, 1));
+  }
+  for (let i = 0; i < 3; i++) {
+    const f = cone(0.14, 0.45, 0xe8a34e, 0, 0.12, 0);
+    f.rotation.z = Math.PI / 2;
+    f.userData = { a: Math.random() * Math.PI * 2, r: 0.8 + Math.random() * 0.9, cx: -11.5, cz: 8, sp: 0.4 };
+    scene.add(f);
+    view.fish.push(f);
+  }
+  view.pondPos = new THREE.Vector3(-11.5, 0.3, 8);
+}
+
+// ---------- nature ----------
+function buildNature(view) {
+  const { scene } = view;
+  // pine forest edge at the back
+  for (let i = 0; i < 16; i++) {
+    const x = -20 + i * 2.6 + (Math.random() - 0.5);
+    const z = -15.5 - Math.random() * 3;
+    const h = 3.2 + Math.random() * 2.2;
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.add(cyl(0.22, 0.3, 1.2, PALETTE.trunk, 0, 0.6, 0, 6));
+    g.add(cone(1.5, h, i % 3 ? PALETTE.pine : PALETTE.pineDark, 0, 1.2 + h / 2, 0, 8));
+    g.add(cone(1.1, h * 0.7, i % 3 ? PALETTE.pineDark : PALETTE.pine, 0, 1.2 + h * 0.85, 0, 8));
+    scene.add(g);
+  }
+  // scattered pines + blossom trees
+  const spots = [[-8, -13, 1], [9, -13.5, 1], [13, -2, 0.8], [-14, 6, 0.9], [7, 9.5, 0.8]];
+  for (const [x, z, s] of spots) {
+    const g = new THREE.Group(); g.position.set(x, 0, z); g.scale.setScalar(s);
+    g.add(cyl(0.2, 0.28, 1.1, PALETTE.trunk, 0, 0.55, 0, 6));
+    g.add(cone(1.4, 3.0, PALETTE.pine, 0, 2.4, 0, 8));
+    scene.add(g);
+  }
+  for (const [x, z] of [[-4.5, -8.5], [2.5, -9]]) {
+    const g = new THREE.Group(); g.position.set(x, 0, z);
+    g.add(cyl(0.22, 0.3, 1.4, PALETTE.trunk, 0, 0.7, 0, 6));
+    g.add(sph(1.5, PALETTE.blossom, 0, 2.4, 0, 1, 0.85, 1));
+    g.add(sph(0.9, 0xecc4cf, 0.9, 2.0, 0.4));
+    g.add(sph(0.8, 0xdbaebc, -0.9, 2.1, -0.3));
+    scene.add(g);
+  }
+  // bushes, flowers, grass tufts, rocks, mushrooms, fallen leaves
+  for (let i = 0; i < 14; i++) {
+    const b = sph(0.5 + Math.random() * 0.4, i % 2 ? 0x7fae72 : 0x8fae7c, -18 + Math.random() * 36, 0.3, -14 + Math.random() * 28, 1, 0.75, 1);
+    scene.add(b);
+  }
+  const flowerCols = [0xd8a0a0, 0xe8c86a, 0xc9a8d8, 0xe8e0f0, 0xdbaebc];
+  for (let i = 0; i < 42; i++) {
+    const x = -16 + Math.random() * 32, z = -13 + Math.random() * 26;
+    if (Math.abs(x) < 8.5 && Math.abs(z) < 5.5) continue; // keep beds clear
+    const f = new THREE.Group();
+    f.position.set(x, 0, z);
+    f.add(cyl(0.02, 0.02, 0.35, 0x7a9a6a, 0, 0.17, 0, 4));
+    f.add(sph(0.13, flowerCols[i % flowerCols.length], 0, 0.38, 0));
+    scene.add(f);
+  }
+  for (let i = 0; i < 36; i++) {
+    const x = -18 + Math.random() * 36, z = -14 + Math.random() * 28;
+    const t = cone(0.12, 0.5, 0x8aa573, x, 0.25, z, 4);
+    scene.add(t);
+  }
+  for (let i = 0; i < 10; i++) {
+    const r = sph(0.3 + Math.random() * 0.35, 0xb0a89a, -17 + Math.random() * 34, 0.18, -13 + Math.random() * 26, 1, 0.6, 1);
+    scene.add(r);
+  }
+  for (let i = 0; i < 8; i++) {
+    const m = new THREE.Group();
+    m.position.set(-14 + Math.random() * 28, 0, -12 + Math.random() * 24);
+    m.add(cyl(0.07, 0.09, 0.3, 0xe8dcc8, 0, 0.15, 0, 6));
+    m.add(sph(0.22, 0xd8a0a0, 0, 0.34, 0, 1, 0.6, 1));
+    scene.add(m);
+  }
+  for (let i = 0; i < 20; i++) {
+    const l = box(0.22, 0.03, 0.14, [0xc9a86a, 0xd8a0a0, 0xb0a89a][i % 3], -12 + Math.random() * 24, 0.03, -12 + Math.random() * 22);
+    l.rotation.y = Math.random() * Math.PI;
+    scene.add(l);
+  }
+}
+
+// ---------- ornaments ----------
+function buildOrnaments(view) {
+  const { scene } = view;
+  // hay bales
+  for (const [x, z] of [[-8.5, 5.5], [8.8, 6.5], [-13, -4]]) {
+    const h = cyl(0.55, 0.55, 0.9, 0xd9c26a, x, 0.45, z, 10);
+    h.rotation.z = Math.PI / 2;
+    scene.add(h);
+  }
+  // barrels + crates
+  for (const [x, z] of [[6.8, -6.2], [7.4, -6.0], [-9.5, -6.5]]) {
+    scene.add(cyl(0.35, 0.4, 0.8, 0x9a7d5a, x, 0.4, z, 10));
+  }
+  for (const [x, z, ry] of [[-7.8, -6.8, 0.3], [8.2, 7.8, 0.9], [3.2, 8.6, 0.1]]) {
+    const c = box(0.7, 0.7, 0.7, 0xa88a62, x, 0.35, z);
+    c.rotation.y = ry;
+    scene.add(c);
+  }
+  // scarecrow in the field corner
+  const sc = new THREE.Group();
+  sc.position.set(-7.2, 0, 3.6);
+  sc.add(cyl(0.07, 0.07, 2.0, 0x8a6a4e, 0, 1.0, 0, 6));
+  sc.add(box(1.1, 0.08, 0.08, 0x8a6a4e, 0, 1.45, 0));
+  sc.add(cone(0.42, 0.6, 0xd9c26a, 0, 2.15, 0, 8));
+  sc.add(box(0.7, 0.8, 0.3, 0x7a93b5, 0, 1.45, 0));
+  sc.add(sph(0.28, 0xe0b890, 0, 1.95, 0));
+  scene.add(sc);
+  // signpost near the gate
+  const sp = new THREE.Group();
+  sp.position.set(2.6, 0, 6.8);
+  sp.add(cyl(0.07, 0.09, 1.7, 0x8a6a4e, 0, 0.85, 0, 6));
+  sp.add(box(0.9, 0.28, 0.06, 0x9a7d5a, 0, 1.55, 0));
+  scene.add(sp);
+  // lantern posts (glow softly at night)
+  view.lanterns = [];
+  for (const [x, z] of [[-6.5, 5.8], [6.5, 5.8], [-6.5, -5.2], [6.5, -5.2]]) {
+    const p = new THREE.Group();
+    p.position.set(x, 0, z);
+    p.add(cyl(0.06, 0.08, 1.7, 0x6b4a34, 0, 0.85, 0, 6));
+    const lamp = sph(0.16, 0xf5d98a, 0, 1.8, 0);
+    lamp.material = new THREE.MeshBasicMaterial({ color: 0xf5d98a });
+    p.add(lamp);
+    view.lanterns.push(lamp);
+    scene.add(p);
+  }
+  // stone path along the front lane (the cow-pair walk)
+  for (let i = 0; i < 14; i++) {
+    const s = box(1.15, 0.06, 0.95, PALETTE.pathStone, -9 + i * 1.4 + (Math.random() - 0.5) * 0.2, 0.03, 8.6 + (Math.random() - 0.5) * 0.25);
+    scene.add(s);
+  }
+  // compost heap + wheelbarrow
+  scene.add(sph(0.7, 0x6f5a42, -9.8, 0.3, -5.5, 1.3, 0.55, 1));
+  const wb = new THREE.Group();
+  wb.position.set(9.2, 0, 7.6); wb.rotation.y = 0.6;
+  wb.add(box(0.9, 0.35, 0.6, 0x8a6a4e, 0, 0.45, 0));
+  wb.add(cyl(0.25, 0.25, 0.1, 0x5a4a38, 0.3, 0.25, 0.35, 10));
+  wb.children[1].rotation.x = Math.PI / 2;
+  scene.add(wb);
+}
+
+// ---------- animals ----------
+function buildAnimals(view) {
+  const { scene } = view;
+  function sheep(x, z) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.add(sph(0.62, 0xf0ece2, 0, 0.75, 0, 1.25, 0.9, 1));
+    g.add(sph(0.3, 0x3a3230, 0.72, 0.85, 0, 0.9, 0.85, 0.9));
+    g.add(cone(0.08, 0.25, 0x3a3230, 0.85, 0.9, 0, 6)).rotation.z = -Math.PI / 2;
+    for (const [lx, lz] of [[-0.35, -0.3], [0.35, -0.3], [-0.35, 0.3], [0.35, 0.3]]) {
+      g.add(cyl(0.07, 0.07, 0.5, 0x3a3230, lx, 0.25, lz, 5));
+    }
+    g.userData = { a: Math.random() * Math.PI * 2, cx: x, cz: z, r: 1.6, sp: 0.12 + Math.random() * 0.08 };
+    scene.add(g);
+    view.sheep.push(g);
+    return g;
+  }
+  sheep(-9.5, 6.5);
+  sheep(8.5, -3.5);
+  function chicken(x, z) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.add(sph(0.26, 0xf0ece2, 0, 0.35, 0, 1, 1.1, 1));
+    g.add(sph(0.16, 0xf0ece2, 0.18, 0.62, 0));
+    g.add(cone(0.06, 0.16, 0xd98a4e, 0.32, 0.6, 0, 6)).rotation.z = -Math.PI / 2;
+    g.add(box(0.05, 0.12, 0.05, 0xd98a4e, 0.1, 0.82, 0));
+    g.add(cyl(0.03, 0.03, 0.2, 0xe8a34e, -0.06, 0.1, 0, 4));
+    g.add(cyl(0.03, 0.03, 0.2, 0xe8a34e, 0.08, 0.1, 0, 4));
+    g.userData = { a: Math.random() * Math.PI * 2, cx: x, cz: z, r: 1.1, sp: 0.35 + Math.random() * 0.2 };
+    scene.add(g);
+    view.chickens.push(g);
+    return g;
+  }
+  chicken(5.5, -8.8);
+  chicken(6.6, -8.2);
+  chicken(-5.2, -8.6);
+  // cat sitting on the fence
+  const cat = new THREE.Group();
+  cat.position.set(3.5, 0.75, 5.1);
+  cat.add(sph(0.22, 0x8a7a68, 0, 0.15, 0, 1, 1.1, 1));
+  cat.add(sph(0.16, 0x8a7a68, 0.05, 0.42, 0));
+  cat.add(cone(0.05, 0.12, 0x8a7a68, -0.03, 0.56, 0, 4));
+  cat.add(cone(0.05, 0.12, 0x8a7a68, 0.13, 0.56, 0, 4));
+  const tail = cyl(0.04, 0.04, 0.4, 0x8a7a68, -0.25, 0.1, 0.1, 5);
+  tail.rotation.z = 0.8;
+  cat.add(tail);
+  scene.add(cat);
+}
+
+// ---------- farmer + cow pair (the v9 centrepiece) ----------
+function buildCowPair(view) {
+  const { scene } = view;
+  // Second farmer: blue shirt, flat cap — walks the stone lane, leading the cow.
+  const f2 = new THREE.Group();
+  f2.add(cyl(0.16, 0.2, 0.55, 0x5a4a38, 0, 0.28, 0, 8)); // legs
+  f2.add(box(0.5, 0.55, 0.3, 0x7a93b5, 0, 0.82, 0)); // blue shirt
+  f2.add(sph(0.2, 0xe0b890, 0, 1.3, 0)); // head
+  const cap = cyl(0.22, 0.24, 0.1, 0x6b5a44, 0, 1.48, 0, 10);
+  f2.add(cap);
+  f2.add(box(0.24, 0.04, 0.14, 0x6b5a44, 0, 1.44, 0.2)); // cap brim
+  // arms: right arm forward holding the rope
+  const arm = cyl(0.06, 0.06, 0.5, 0x7a93b5, 0.3, 0.85, 0.25, 6);
+  arm.rotation.x = -0.9;
+  f2.add(arm);
+  f2.add(box(0.12, 0.5, 0.08, 0x7a93b5, -0.3, 0.85, 0)); // left arm
+  scene.add(f2);
+
+  // Cow: white body with brown patches, horns, tail, udder.
+  const cow = new THREE.Group();
+  cow.add(sph(0.62, 0xefe8da, 0, 0.95, 0, 1.5, 0.9, 1)); // body
+  // brown patches (large, dark, so the cow reads clearly on pale grass)
+  cow.add(sph(0.42, 0x8a5a30, 0.35, 1.15, 0.2, 1, 0.7, 1));
+  cow.add(sph(0.34, 0x8a5a30, -0.4, 0.8, -0.35, 1, 0.7, 1));
+  cow.add(sph(0.36, 0x8a5a30, 0.1, 1.2, -0.45, 1, 0.7, 1));
+  // head
+  const head = new THREE.Group();
+  head.position.set(0.85, 1.05, 0);
+  head.add(box(0.5, 0.4, 0.36, 0xefe8da, 0, 0, 0));
+  head.add(box(0.22, 0.2, 0.3, 0xe8c8b8, 0.28, -0.08, 0)); // muzzle
+  head.add(cone(0.05, 0.22, 0xe8dcc8, -0.1, 0.3, 0.16, 6));
+  head.add(cone(0.05, 0.22, 0xe8dcc8, -0.1, 0.3, -0.16, 6));
+  head.add(sph(0.06, 0x3a3230, 0.3, 0.08, 0.14));
+  head.add(sph(0.06, 0x3a3230, 0.3, 0.08, -0.14));
+  cow.add(head);
+  // legs
+  for (const [lx, lz] of [[-0.45, -0.25], [0.45, -0.25], [-0.45, 0.25], [0.45, 0.25]]) {
+    cow.add(cyl(0.09, 0.09, 0.65, 0xefe8da, lx, 0.32, lz, 6));
+  }
+  // tail
+  const tail = cyl(0.05, 0.04, 0.6, 0xa97a52, -0.9, 0.85, 0, 5);
+  tail.rotation.z = 0.25;
+  cow.add(tail);
+  cow.add(sph(0.08, 0x3a3230, -1.05, 0.55, 0));
+  // udder
+  cow.add(sph(0.2, 0xe8c8b8, 0, 0.5, 0, 1, 0.7, 1));
+  scene.add(cow);
+
+  // rope: thin cylinder stretched farmer-hand -> cow head, updated each frame
+  const ropeMat = lam(0x8a6a4e);
+  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 5), ropeMat);
+  scene.add(rope);
+
+  // walk loop along the front stone lane (z ~ 7.8), out and back
+  const path = [];
+  for (let x = -8; x <= 8; x += 1.5) path.push(new THREE.Vector3(x, 0, 7.8));
+  for (let x = 8; x >= -8; x -= 1.5) path.push(new THREE.Vector3(x, 0, 9.1));
+
+  view.cowPair = { f2, cow, rope, path, t: 0, speed: 0.55, gap: 1.6 }; // gap in path-index units (1.6 x 1.5 = ~2.4 world units behind the farmer)
+}
+
+// ---------- player farmer ----------
+function buildPlayerFarmer(view) {
+  const { scene } = view;
+  const g = new THREE.Group();
+  g.add(cyl(0.16, 0.2, 0.55, 0x5a6a8a, 0, 0.28, 0, 8)); // blue overalls
+  g.add(box(0.5, 0.55, 0.3, 0xd9c26a, 0, 0.82, 0)); // soft yellow shirt
+  g.add(sph(0.2, 0xe0b890, 0, 1.3, 0)); // head
+  const hat = new THREE.Group();
+  hat.position.y = 1.46;
+  hat.add(cyl(0.42, 0.42, 0.04, 0xd9c26a, 0, 0, 0, 12)); // brim
+  hat.add(cone(0.24, 0.28, 0xd9c26a, 0, 0.14, 0, 10)); // crown
+  g.add(hat);
+  g.add(box(0.12, 0.45, 0.08, 0xd9c26a, -0.3, 0.85, 0.1));
+  g.add(box(0.12, 0.45, 0.08, 0xd9c26a, 0.3, 0.85, 0.1));
+  g.position.set(0, 0, 6.5);
+  scene.add(g);
+  view.farmer = { group: g, x: 0, z: 6.5, tx: 0, tz: 6.5, queue: [], current: null, moving: false, facing: 0 };
+}
+
+// ---------- crow ----------
+function buildCrow(view) {
+  const { scene } = view;
+  const g = new THREE.Group();
+  g.add(sph(0.26, 0x2e2a28, 0, 0.3, 0, 1, 0.9, 1.2));
+  g.add(sph(0.16, 0x2e2a28, 0.24, 0.42, 0));
+  const beak = cone(0.05, 0.18, 0xd9a44e, 0.4, 0.4, 0, 6);
+  beak.rotation.z = -Math.PI / 2;
+  g.add(beak);
+  const w1 = box(0.5, 0.04, 0.22, 0x2e2a28, 0, 0.42, 0.2);
+  const w2 = box(0.5, 0.04, 0.22, 0x2e2a28, 0, 0.42, -0.2);
+  g.add(w1); g.add(w2);
+  // red "!" marker above
+  const marker = sph(0.2, 0xcf5a4e, 0, 0.95, 0);
+  marker.material = new THREE.MeshBasicMaterial({ color: 0xcf5a4e });
+  g.add(marker);
+  g.visible = false;
+  scene.add(g);
+  view.crow = { group: g, marker, active: false, plot: -1, timer: 0, flyT: 0 };
+}
+
+// ---------- sky extras: clouds, butterflies, birds, rain, stars ----------
+function buildSkyExtras(view) {
+  const { scene } = view;
+  for (let i = 0; i < 5; i++) {
+    const c = new THREE.Group();
+    const n = 3 + Math.floor(Math.random() * 2);
+    for (let j = 0; j < n; j++) {
+      const s = sph(1 + Math.random() * 1.2, 0xf4f6f2, j * 1.4 - n * 0.7, Math.random() * 0.5, 0, 1, 0.55, 1);
+      s.material = new THREE.MeshBasicMaterial({ color: 0xf4f6f2, transparent: true, opacity: 0.85 });
+      c.add(s);
+    }
+    c.position.set(-24 + Math.random() * 48, 12 + Math.random() * 5, -18 + Math.random() * 10);
+    c.userData = { sp: 0.2 + Math.random() * 0.25 };
+    scene.add(c);
+    view.clouds.push(c);
+  }
+  for (let i = 0; i < 5; i++) {
+    const b = new THREE.Group();
+    const w1 = box(0.22, 0.02, 0.14, i % 2 ? 0xe8c86a : 0xc9a8d8, -0.12, 0, 0);
+    const w2 = box(0.22, 0.02, 0.14, i % 2 ? 0xe8c86a : 0xc9a8d8, 0.12, 0, 0);
+    b.add(w1); b.add(w2);
+    b.userData = { a: Math.random() * Math.PI * 2, cx: -6 + i * 3, cz: 2 + (i % 2) * 4, r: 1.5, sp: 0.5 };
+    scene.add(b);
+    view.butterflies.push(b);
+  }
+  for (let i = 0; i < 3; i++) {
+    const b = new THREE.Group();
+    b.add(box(0.5, 0.04, 0.12, 0x5a4a38, 0, 0, 0));
+    b.userData = { a: i * 2.1, cx: 0, cz: -6, r: 10 + i * 3, sp: 0.5 + i * 0.15 };
+    scene.add(b);
+    view.birds.push(b);
+  }
+  // rain points
+  const N = 240;
+  const pos = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = -20 + Math.random() * 40;
+    pos[i * 3 + 1] = Math.random() * 16;
+    pos[i * 3 + 2] = -16 + Math.random() * 32;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const rain = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9db8c9, size: 0.14, transparent: true, opacity: 0.6 }));
+  rain.visible = false;
+  scene.add(rain);
+  view.rain = rain;
+  // stars
+  const SN = 160;
+  const spos = new Float32Array(SN * 3);
+  for (let i = 0; i < SN; i++) {
+    spos[i * 3] = -30 + Math.random() * 60;
+    spos[i * 3 + 1] = 10 + Math.random() * 16;
+    spos[i * 3 + 2] = -24 + Math.random() * 20;
+  }
+  const sgeo = new THREE.BufferGeometry();
+  sgeo.setAttribute('position', new THREE.BufferAttribute(spos, 3));
+  const stars = new THREE.Points(sgeo, new THREE.PointsMaterial({ color: 0xf0ead8, size: 0.22 }));
+  stars.visible = false;
+  scene.add(stars);
+  view.stars = stars;
+}
+
+// ---------- crop meshes ----------
+export function cropMeshes(cropKey, stage, golden) {
+  const cfg = CROPS[cropKey];
+  const g = new THREE.Group();
+  if (stage === 0) {
+    // sprouts
+    for (const [dx, dz] of [[-0.3, -0.3], [0.3, -0.3], [-0.3, 0.3], [0.3, 0.3]]) {
+      g.add(cone(0.14, 0.4, cfg.sprout, dx, 0.2, dz, 5));
+    }
+  } else if (stage === 1) {
+    for (const [dx, dz] of [[-0.35, 0], [0.35, 0], [0, -0.35], [0, 0.35]]) {
+      g.add(sph(0.26, cfg.sprout, dx, 0.2, dz, 1, 0.6, 1));
+    }
+  } else if (stage === 2) {
+    g.add(sph(0.55, cfg.sprout, 0, 0.35, 0, 1, 0.7, 1));
+    g.add(sph(0.4, cfg.sprout, -0.45, 0.28, 0.2, 1, 0.7, 1));
+    g.add(sph(0.4, cfg.sprout, 0.45, 0.28, -0.2, 1, 0.7, 1));
+  } else {
+    // ripe: fruit/veg visible
+    g.add(sph(0.55, cfg.sprout, 0, 0.3, 0, 1, 0.7, 1));
+    const fruitCol = golden ? 0xe8c84e : cfg.color;
+    if (cropKey === 'wheat') {
+      for (let i = 0; i < 5; i++) {
+        const stalk = cyl(0.03, 0.05, 0.9, golden ? 0xe8c84e : 0xd9c26a, -0.5 + i * 0.25, 0.6, (i % 2 ? 0.2 : -0.2), 5);
+        g.add(stalk);
+        g.add(sph(0.12, fruitCol, -0.5 + i * 0.25, 1.1, (i % 2 ? 0.2 : -0.2)));
+      }
+    } else {
+      for (const [dx, dz] of [[-0.4, -0.3], [0.4, -0.3], [-0.4, 0.3], [0.4, 0.3], [0, 0]]) {
+        g.add(sph(0.3, fruitCol, dx, 0.55, dz));
+      }
+      if (cropKey === 'pumpkin') g.add(sph(0.45, fruitCol, 0, 0.5, 0));
+    }
+  }
+  if (golden) {
+    for (let i = 0; i < 6; i++) {
+      const s = sph(0.06, 0xf5e6b8, (Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 0.8, (Math.random() - 0.5) * 1.2);
+      s.material = new THREE.MeshBasicMaterial({ color: 0xf5e6b8 });
+      g.add(s);
+    }
+  }
+  return g;
+}
+
+// ---------- per-frame sync & animation ----------
+const _v = new THREE.Vector3();
+export function syncView(view, sim, dt, t) {
+  const { scene } = view;
+  // plots
+  for (let i = 0; i < view.plots.length; i++) {
+    const p = view.plots[i];
+    const s = sim.plots[i];
+    p.soil.material.color.setHex(s.watered ? PALETTE.soilWet : PALETTE.soil);
+    const key = s.crop ? `${s.crop}|${s.stage}|${s.golden}` : '';
+    if (p._key !== key) {
+      p._key = key;
+      while (p.cropGroup.children.length) p.cropGroup.remove(p.cropGroup.children[0]);
+      if (s.crop) p.cropGroup.add(cropMeshes(s.crop, s.stage, s.golden));
+    }
+    p.ring.visible = !!s.golden && !!s.crop;
+    if (s.crop && s.stage >= 2) {
+      const sway = Math.sin(t * 1.4 + i) * 0.03;
+      p.cropGroup.rotation.z = sway;
+    }
+  }
+  // player farmer movement (queue driven by main.js via f.current; clamped steps so it always arrives)
+  const f = view.farmer;
+  if (f.moving) {
+    const dx = f.tx - f.x, dz = f.tz - f.z;
+    const dist = Math.hypot(dx, dz);
+    const step = Math.min(dist, 3.2 * dt);
+    if (dist < 0.05) {
+      f.x = f.tx; f.z = f.tz; f.moving = false;
+    } else {
+      f.x += (dx / dist) * step;
+      f.z += (dz / dist) * step;
+      f.facing = Math.atan2(dx, dz);
+    }
+  }
+  f.group.position.set(f.x, 0, f.z);
+  f.group.rotation.y = f.facing;
+  f.group.position.y = Math.abs(Math.sin(t * 9)) * 0.04 * (f.moving ? 1 : 0);
+
+  // cow pair: slow loop along the lane, cow follows with a gap
+  const cp = view.cowPair;
+  cp.t += dt * cp.speed;
+  const total = cp.path.length;
+  const fi = Math.floor(cp.t) % total;
+  const ni = (fi + 1) % total;
+  const frac = cp.t - Math.floor(cp.t);
+  const fp = cp.path[fi].clone().lerp(cp.path[ni], frac);
+  const backT = cp.t - cp.gap;
+  const bi = ((Math.floor(backT) % total) + total) % total;
+  const bni = (bi + 1) % total;
+  const bfrac = backT - Math.floor(backT);
+  const bp = cp.path[bi].clone().lerp(cp.path[bni], bfrac);
+  cp.f2.position.set(fp.x, 0, fp.z);
+  cp.f2.rotation.y = Math.atan2(cp.path[ni].x - cp.path[fi].x, cp.path[ni].z - cp.path[fi].z);
+  cp.f2.position.y = Math.abs(Math.sin(t * 5)) * 0.03;
+  cp.cow.position.set(bp.x, 0, bp.z);
+  cp.cow.rotation.y = Math.atan2(fp.x - bp.x, fp.z - bp.z);
+  cp.cow.position.y = Math.abs(Math.sin(t * 4 + 1)) * 0.02;
+  // rope farmer hand -> cow head
+  const hand = new THREE.Vector3(fp.x + 0.3, 1.0, fp.z + 0.3);
+  const head = new THREE.Vector3(bp.x + 0.85, 1.05, bp.z);
+  const mid = hand.clone().lerp(head, 0.5);
+  cp.rope.position.copy(mid);
+  const len = hand.distanceTo(head);
+  cp.rope.scale.set(1, Math.max(len, 0.01), 1);
+  cp.rope.lookAt(head);
+  cp.rope.rotateX(Math.PI / 2);
+
+  // crow
+  const crow = view.crow;
+  if (sim.crowActive && sim.crowPlot >= 0) {
+    const p = view.plots[sim.crowPlot];
+    crow.group.visible = true;
+    crow.group.position.set(p.x, 0.75, p.z);
+    crow.marker.position.y = 0.95 + Math.sin(t * 4) * 0.08;
+    crow.group.rotation.y = Math.sin(t * 2) * 0.4;
+  } else {
+    crow.group.visible = false;
+  }
+
+  // windmill + watermill
+  if (view.windmillBlades) view.windmillBlades.rotation.z += dt * 0.7;
+  if (view.millWheel) view.millWheel.rotation.z += dt * (sim.milling ? 1.4 : 0.35);
+  // fish
+  for (const fsh of view.fish) {
+    const u = fsh.userData;
+    u.a += dt * u.sp;
+    fsh.position.set(u.cx + Math.cos(u.a) * u.r, 0.12, u.cz + Math.sin(u.a) * u.r);
+    fsh.rotation.y = -u.a;
+  }
+  // sheep wander, chickens peck
+  for (const s of view.sheep) {
+    const u = s.userData;
+    u.a += dt * u.sp;
+    s.position.set(u.cx + Math.cos(u.a) * u.r, 0, u.cz + Math.sin(u.a) * u.r);
+    s.rotation.y = -u.a + Math.PI / 2;
+  }
+  for (const c of view.chickens) {
+    const u = c.userData;
+    u.a += dt * u.sp;
+    c.position.set(u.cx + Math.cos(u.a) * u.r, 0, u.cz + Math.sin(u.a) * u.r);
+    c.rotation.y = -u.a;
+    c.position.y = Math.abs(Math.sin(t * 6 + u.a)) * 0.05;
+  }
+  // clouds, butterflies, birds
+  for (const c of view.clouds) {
+    c.position.x += dt * c.userData.sp;
+    if (c.position.x > 30) c.position.x = -30;
+  }
+  for (const b of view.butterflies) {
+    const u = b.userData;
+    u.a += dt * u.sp;
+    b.position.set(u.cx + Math.cos(u.a) * u.r, 1.2 + Math.sin(t * 2 + u.a) * 0.3, u.cz + Math.sin(u.a) * u.r);
+    b.rotation.y = -u.a;
+  }
+  for (const b of view.birds) {
+    const u = b.userData;
+    u.a += dt * u.sp;
+    b.position.set(Math.cos(u.a) * u.r, 13 + Math.sin(t + u.a) * 0.5, u.cz + Math.sin(u.a) * u.r);
+    b.rotation.y = -u.a;
+  }
+  // smoke drifts
+  for (const h of view.houses || []) {
+    const s = h.userData.smoke;
+    if (s) { s.position.y = 4.0 + Math.sin(t * 0.7 + h.position.x) * 0.35; s.scale.setScalar(1 + Math.sin(t * 0.5) * 0.15); }
+  }
+  // rain
+  view.rain.visible = !!sim.raining;
+  if (sim.raining) {
+    const pos = view.rain.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let y = pos.getY(i) - dt * 9;
+      if (y < 0) y = 16;
+      pos.setY(i, y);
+    }
+    pos.needsUpdate = true;
+  }
+  // day/night: soft light, pale sky by day, gentle dusk at night
+  const dayFrac = sim.dayFrac ?? 0.3;
+  const night = dayFrac > 0.82 || dayFrac < 0.04;
+  view.stars.visible = night;
+  view.sun.visible = !night;
+  view.moon.visible = night;
+  const sunI = night ? 0.18 : 0.72;
+  view.dir.intensity += (sunI - view.dir.intensity) * Math.min(1, dt * 2);
+  view.hemi.intensity += ((night ? 0.45 : 0.95) - view.hemi.intensity) * Math.min(1, dt * 2);
+  const skyDay = new THREE.Color(PALETTE.sky);
+  const skyNight = new THREE.Color(0x9aa8b8);
+  scene.background.lerpColors(skyDay, skyNight, night ? 0.65 : 0);
+  // sprinkler posts
+  if (sim.sprinklerOwned && !view.sprinklerPosts.length) {
+    for (const [x, z] of [[-4.4, -2.2], [4.4, -2.2], [-4.4, 2.2], [4.4, 2.2]]) {
+      const post = cyl(0.08, 0.1, 1.0, 0x8fa8bf, x, 0.5, z, 6);
+      scene.add(post);
+      view.sprinklerPosts.push(post);
+    }
+  }
+}
+
+// ---------- picking ----------
+const _ray = new THREE.Raycaster();
+const _ndc = new THREE.Vector2();
+export function pickAt(view, clientX, clientY) {
+  const rect = view.renderer.domElement.getBoundingClientRect();
+  _ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  _ray.setFromCamera(_ndc, view.camera);
+  // crow first: it perches above a plot, and the plot raycast would win otherwise
+  if (view.crow.group.visible) {
+    const d = _ray.ray.distanceToPoint(view.crow.group.position);
+    if (d < 1.4) return { type: 'crow' };
+  }
+  // plots next
+  const plotMeshes = view.plots.map((p) => p.group);
+  const hits = _ray.intersectObjects(plotMeshes, true);
+  if (hits.length) {
+    let o = hits[0].object;
+    while (o && o.parent && !view.plots.some((p) => p.group === o)) o = o.parent;
+    const idx = view.plots.findIndex((p) => p.group === o);
+    if (idx >= 0) return { type: 'plot', index: idx };
+  }
+  // landmarks: pond / saung / watermill / windmill / well (by proximity of ray to their centres)
+  const targets = [
+    { type: 'pond', pos: new THREE.Vector3(-11.5, 0.5, 8), r: 2.6 },
+    { type: 'saung', pos: new THREE.Vector3(-11.5, 1.2, 2.5), r: 2.2 },
+    { type: 'mill', pos: new THREE.Vector3(10.8, 1.5, -6.5), r: 2.6 },
+    { type: 'windmill', pos: new THREE.Vector3(-11.5, 2.5, -7), r: 2.4 },
+    { type: 'well', pos: new THREE.Vector3(11, 1, 5), r: 1.8 },
+  ];
+  let best = null, bestD = 1e9;
+  for (const tg of targets) {
+    const d = _ray.ray.distanceToPoint(tg.pos);
+    if (d < tg.r && d < bestD) { best = tg; bestD = d; }
+  }
+  if (best) return { type: best.type };
+  return null;
+}
+
+export function toScreen(view, vec3) {
+  _v.copy(vec3).project(view.camera);
+  const rect = view.renderer.domElement.getBoundingClientRect();
   return {
-    scene, camera, renderer,
-    plotMeshes, cropGroups, wetSheen, pond, mill, saung, well, crow, farmer,
-    hub,
-    plotPos, plotIndexAt, pickAt, screenPos, screenXYZ, resize,
-    setPlot(i, tilled, watered) {
-      plotMeshes[i].material.color.setHex(!tilled ? SOIL_IDLE : watered ? SOIL_WET : SOIL_TILLED);
-      wetSheen[i].visible = !!watered;
-    },
-    setCrop(i, key, stage, golden) {
-      const g = cropGroups[i];
-      while (g.children.length) g.remove(g.children[0]);
-      if (!key) return;
-      g.add(cropMesh(key, stage, golden));
-      if (golden) goldenRing(plotMeshes[i].position.x, plotMeshes[i].position.z);
-    },
-    clearGoldenRings() {
-      sparkles.forEach((s) => { scene.remove(s.ring); s.sp.forEach((p) => scene.remove(p)); });
-      sparkles.length = 0;
-    },
-    burstAt(i, color) { const p = plotMeshes[i].position; burst(p.x, p.z, color); },
-    setSprinklers(on) { sprinklers.forEach((s) => { s.visible = on; }); },
-    setRain(on) { rain.visible = on; },
-    setSeason(s) {
-      currentSeason = s;
-      scene.background.setHex(SEASON_SKY[s]);
-      scene.fog.color.setHex(SEASON_SKY[s]);
-      ground.material.color.setHex(SEASON_TINT[s]);
-    },
-    setDayNight(t, raining) { // t: 0 dawn .. 1 dusk
-      const day = Math.sin(Math.min(Math.max(t, 0), 1) * Math.PI); // 0 at edges, 1 midday
-      sun.intensity = 0.25 + day * 0.85;
-      hemi.intensity = 0.45 + day * 0.55;
-      moonLight.intensity = day < 0.15 ? 0.5 : 0;
-      sunBall.visible = day > 0.1;
-      moonBall.visible = day <= 0.1;
-      stars.visible = day < 0.08;
-      sunBall.position.set(10 - t * 20, 6 + day * 11, -14);
-      if (raining) scene.background.setHex(0x7d99ad);
-      else scene.background.setHex(SEASON_SKY[currentSeason]);
-    },
-    update(dt, state) {
-      time += dt;
-      hub.rotation.z -= dt * 0.9;
-      fishes.forEach((f) => {
-        f.a += dt * f.sp;
-        f.g.position.set(Math.cos(f.a) * f.r, 0.09, Math.sin(f.a) * f.r);
-        f.g.rotation.y = -f.a - Math.PI / 2;
-      });
-      clouds.forEach((c, i) => { c.position.x += dt * (0.12 + i * 0.03); if (c.position.x > 18) c.position.x = -18; });
-      // crop sway
-      for (let i = 0; i < cropGroups.length; i++) {
-        const g = cropGroups[i];
-        if (g.children.length) g.rotation.z = Math.sin(time * 1.6 + i * 1.7) * 0.03;
-      }
-      // rain fall
-      if (rain.visible) {
-        for (let i = 0; i < RAIN_N; i++) {
-          const s = rainSeeds[i];
-          s.y -= dt * 9;
-          if (s.y < 0) { s.y = 12; s.x = (Math.random() - 0.5) * 24; s.z = (Math.random() - 0.5) * 20 - 1; }
-          rainPos[i * 6] = s.x; rainPos[i * 6 + 1] = s.y; rainPos[i * 6 + 2] = s.z;
-          rainPos[i * 6 + 3] = s.x; rainPos[i * 6 + 4] = s.y - 0.7; rainPos[i * 6 + 5] = s.z;
-        }
-        rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
-      }
-      // bursts
-      for (let i = bursts.length - 1; i >= 0; i--) {
-        const g = bursts[i];
-        let alive = false;
-        g.children.forEach((p) => {
-          p.userData.life -= dt;
-          if (p.userData.life > 0) {
-            alive = true;
-            p.position.x += p.userData.vx * dt;
-            p.position.y += p.userData.vy * dt;
-            p.position.z += p.userData.vz * dt;
-            p.userData.vy -= 6 * dt;
-          } else p.visible = false;
-        });
-        if (!alive) { scene.remove(g); bursts.splice(i, 1); }
-      }
-      // golden sparkles orbit
-      sparkles.forEach((s) => {
-        s.a += dt * 1.8;
-        s.sp.forEach((p, j) => {
-          const a = s.a + (j / s.sp.length) * Math.PI * 2;
-          p.position.set(s.x + Math.cos(a) * 0.7, 0.6 + Math.sin(time * 3 + j) * 0.15, s.z + Math.sin(a) * 0.7);
-        });
-      });
-      // farmer walk bob is driven by main.js via farmer position; keep shadow glued
-      renderer.render(scene, camera);
-    },
+    x: rect.left + ((_v.x + 1) / 2) * rect.width,
+    y: rect.top + ((1 - _v.y) / 2) * rect.height,
+    visible: _v.z < 1,
   };
 }
